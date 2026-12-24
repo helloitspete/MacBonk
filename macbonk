@@ -2,13 +2,13 @@
 set -euo pipefail
 
 usage() {
-  printf '%s\n' 'Usage: ./macbonk install-steam | steam | play [d3dmetal|mullion]'
+  printf '%s\n' 'Usage: ./macbonk install-steam | steam | play'
 }
 
 case ${1:-} in
   ''|-h|--help) usage; exit 0 ;;
   install-steam|steam) [[ $# -eq 1 ]] || { usage >&2; exit 2; } ;;
-  play) [[ $# -le 2 ]] || { usage >&2; exit 2; } ;;
+  play) [[ $# -eq 1 || ( $# -eq 2 && $2 == mullion ) ]] || { usage >&2; exit 2; } ;;
   *) usage >&2; exit 2 ;;
 esac
 
@@ -16,13 +16,6 @@ fail() {
   printf 'MacBonk: %s\n' "$1" >&2
   exit 1
 }
-
-backend=${2:-d3dmetal}
-case $backend in
-  d3dmetal) graphics_backend=d3dmetal ;;
-  mullion) graphics_backend=dxmt ;;
-  *) fail 'Choose d3dmetal or mullion.' ;;
-esac
 
 [[ $(uname -m) == arm64 ]] || fail 'Use an arm64 Terminal on an Apple silicon Mac.'
 macos_version=$(sw_vers -productVersion)
@@ -77,7 +70,7 @@ fi
 pending_settings=$(mktemp "$settings_dir/.macbonk.XXXXXXXX")
 trap 'rm -f "$pending_settings"' EXIT
 printf '%s\n' "$managed_header" \
-  "GRAPHICS_BACKEND=$graphics_backend" \
+  "GRAPHICS_BACKEND=$GRAPHICS_BACKEND" \
   'METALSHARP_CROSSARCHITECTURE=1' \
   'MTL_HUD_ENABLED=0' \
   'MTL_HUD_LOG_ENABLED=0' > "$pending_settings"
