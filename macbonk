@@ -1,0 +1,86 @@
+#!/bin/bash
+set -euo pipefail
+
+usage() {
+  printf '%s\n' 'Usage: ./macbonk install-steam | steam | play [d3dmetal|mullion]'
+}
+
+case ${1:-} in
+  ''|-h|--help) usage; exit 0 ;;
+  install-steam|steam) [[ $# -eq 1 ]] || { usage >&2; exit 2; } ;;
+  play) [[ $# -le 2 ]] || { usage >&2; exit 2; } ;;
+  *) usage >&2; exit 2 ;;
+esac
+
+fail() {
+  printf 'MacBonk: %s\n' "$1" >&2
+  exit 1
+}
+
+backend=${2:-d3dmetal}
+case $backend in
+  d3dmetal) graphics_backend=d3dmetal ;;
+  mullion) graphics_backend=dxmt ;;
+  *) fail 'Choose d3dmetal or mullion.' ;;
+esac
+
+[[ $(uname -m) == arm64 ]] || fail 'Use an arm64 Terminal on an Apple silicon Mac.'
+macos_version=$(sw_vers -productVersion)
+[[ ${macos_version%%.*} -ge 27 ]] || fail 'CrossArch requires macOS 27 or later.'
+
+wine_app=${MACBONK_WINE_APP:-/Applications/MetalSharp-Wine.app}
+if [[ -z ${MACBONK_WINE_APP:-} && ! -d $wine_app ]]; then
+  wine_app="$HOME/Applications/MetalSharp-Wine.app"
+fi
+[[ $wine_app == /* ]] || fail 'MACBONK_WINE_APP must be an absolute path.'
+wine="$wine_app/Contents/MacOS/wine"
+[[ -x $wine ]] || fail 'Install the arm64 MetalSharp Wine app or set MACBONK_WINE_APP.'
+
+export WINEPREFIX="${MACBONK_PREFIX:-$HOME/Library/Application Support/MacBonk/prefix}"
+[[ $WINEPREFIX == /* ]] || fail 'MACBONK_PREFIX must be an absolute path.'
+steam_dir="$WINEPREFIX/drive_c/Program Files (x86)/Steam"
+export GRAPHICS_BACKEND=dxmt
+
+if [[ $1 == install-steam ]]; then
+  installer="$wine_app/Contents/share/metalsharp/steam/SteamSetup.exe"
+  [[ -f $installer ]] || fail 'This MetalSharp Wine app is missing its Steam installer. See the README.'
+  mkdir -p "$(dirname "$WINEPREFIX")"
+  if [[ ! -d $WINEPREFIX/drive_c ]]; then
+    "$wine" wineboot -i
+  fi
+  exec "$wine" "$installer"
+fi
+
+[[ -f $steam_dir/steam.exe ]] || fail 'Run ./macbonk install-steam first.'
+cd "$steam_dir"
+if [[ $1 == steam ]]; then
+  exec "$wine" ./steam.exe
+fi
+
+steamapps="$steam_dir/steamapps"
+game_dir="$steamapps/common/Megabonk"
+[[ -f $steamapps/appmanifest_3405340.acf && -f $game_dir/Megabonk.exe ]] ||
+  fail 'Install Megabonk through Windows Steam in this prefix’s default library.'
+
+# MetalSharp Wine reads per-game launch settings even when Steam is already open.
+settings_dir="$game_dir/.metalsharp"
+settings="$settings_dir/launch.env"
+managed_header='# Managed by MacBonk'
+mkdir -p "$settings_dir"
+if [[ -e $settings_dir/launch.local.env || -L $settings_dir/launch.local.env ]]; then
+  fail 'Existing custom launch.local.env found. See the README for manual settings.'
+fi
+if [[ -e $settings || -L $settings ]]; then
+  [[ ! -L $settings && $(head -n 1 "$settings") == "$managed_header" ]] ||
+    fail 'Existing custom launch.env found. See the README for manual settings.'
+fi
+pending_settings=$(mktemp "$settings_dir/.macbonk.XXXXXXXX")
+trap 'rm -f "$pending_settings"' EXIT
+printf '%s\n' "$managed_header" \
+  "GRAPHICS_BACKEND=$graphics_backend" \
+  'METALSHARP_CROSSARCHITECTURE=1' \
+  'MTL_HUD_ENABLED=0' \
+  'MTL_HUD_LOG_ENABLED=0' > "$pending_settings"
+mv -f "$pending_settings" "$settings"
+
+exec "$wine" ./steam.exe steam://run/3405340
