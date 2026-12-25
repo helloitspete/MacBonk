@@ -12,7 +12,7 @@ Run the Windows edition of [Megabonk](https://store.steampowered.com/app/3405340
 Download [Macbonk.zip](https://github.com/helloitspete/MacBonk/releases/latest/download/Macbonk.zip), extract it, and replace your existing `Macbonk.app` to update.
 
 > [!IMPORTANT]
-> **First launch on macOS.** The v0.2.3 app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
+> **First launch on macOS.** The app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
 >
 > 1. Double-click the app and dismiss the warning.
 > 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
@@ -43,7 +43,8 @@ The app ZIP includes the Apple silicon builds of DepotDownloader and the Steam C
 On Apple silicon with Xcode, a macOS 27 SDK, and the .NET 10 SDK:
 
 ```sh
-./scripts/package-app 0.2.3
+macbonk_version=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
+./scripts/package-app "${macbonk_version#v}"
 ditto -x -k dist/Macbonk.zip dist
 open dist/Macbonk.app
 ```
@@ -55,9 +56,10 @@ The build writes `Macbonk.zip` and its SHA-256 checksum to `dist/`. The version 
 Import an Apple **Developer ID Application** certificate and its matching private key into Keychain. Store notarization credentials in a local `notarytool` Keychain profile. [Apple's notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/)
 
 ```sh
+macbonk_version=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
 MACBONK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
 MACBONK_NOTARY_PROFILE='MacBonk' \
-./scripts/package-app 0.2.3
+./scripts/package-app "${macbonk_version#v}"
 ```
 
 The script signs with hardened runtime and a secure timestamp, submits the app to Apple, and staples the accepted ticket. It verifies the extracted release ZIP before writing the distribution files.
