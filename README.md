@@ -11,7 +11,14 @@ Run the Windows Steam edition of [Megabonk](https://store.steampowered.com/app/3
 
 Download [MacBonk v0.2.0](https://github.com/helloitspete/MacBonk/releases/tag/v0.2.0), extract the ZIP, and open `MacBonk.app`. It locates MetalSharp Wine 17.0 or downloads and verifies the pinned arm64 release automatically. It also downloads Valve's Windows Steam installer and sets it up privately.
 
-The v0.2.0 release is ad-hoc signed and unnotarized. If macOS blocks the download, you can [build the app locally](#build-the-app).
+> [!IMPORTANT]
+> **First launch on macOS.** The v0.2.0 release is ad-hoc signed and unnotarized, so macOS may block it the first time. If you downloaded MacBonk from the GitHub release above and see this warning:
+>
+> 1. Double-click `MacBonk.app` once and dismiss the warning.
+> 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
+> 3. Next to the message about MacBonk, click **Open Anyway** and confirm. macOS may ask you to authenticate.
+>
+> You can also [build the app locally](#build-the-app). [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
 
 1. Sign in inside the Steam window. Steam handles the request to install Megabonk. Click **Install** if the request needs to be reopened.
 2. If Steam requires a purchase, use **Steam Store**, then click **Refresh Library** to reopen the game's Steam library page and refresh installation status. Steam makes the access decision.
