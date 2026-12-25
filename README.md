@@ -11,6 +11,8 @@ Run the Windows edition of [Megabonk](https://store.steampowered.com/app/3405340
 
 Download [Macbonk.zip](https://github.com/helloitspete/MacBonk/releases/latest/download/Macbonk.zip), extract it, and replace your existing `Macbonk.app` to update.
 
+Macbonk checks GitHub for updates when it opens. Choose **Update and Relaunch** when an update is available and Megabonk and Steam Cloud are idle. You can also select **Check for Updates** in the launcher.
+
 > [!IMPORTANT]
 > **First launch on macOS.** The app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
 >

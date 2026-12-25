@@ -58,7 +58,11 @@ PLIST
 
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
-  -module-cache-path "$stage/ModuleCache" "$root/app/MacBonk.swift" -o "$contents/MacOS/MacBonk"
+  -module-cache-path "$stage/ModuleCache" "$root/app/MacBonk.swift" "$root/app/ReleaseUpdater.swift" \
+  -o "$contents/MacOS/MacBonk"
+xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
+  -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
+  -module-cache-path "$stage/ModuleCache" "$root/app/UpdateInstaller.swift" -o "$contents/MacOS/MacbonkUpdater"
 install -m 755 "$root/macbonk" "$contents/Resources/macbonk"
 install -m 755 "$root/app/session" "$contents/Resources/session"
 dotnet publish "$root/app/SteamCloud/MacbonkCloud.csproj" --configuration Release \
@@ -97,6 +101,7 @@ https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0
 https://github.com/SteamRE/DepotDownloader/archive/refs/tags/DepotDownloader_3.4.0.tar.gz
 NOTICE
 if [[ -n $identity ]]; then
+  codesign --force --sign "$identity" --options runtime --timestamp "$contents/MacOS/MacbonkUpdater"
   for helper in DepotDownloader MacbonkCloud; do
     codesign --force --sign "$identity" --options runtime --timestamp \
       --entitlements "$root/app/DepotDownloader.entitlements" "$contents/Resources/$helper"

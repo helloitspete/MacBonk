@@ -475,6 +475,7 @@ struct MacBonkApp: App {
 
 private struct LauncherView: View {
     @StateObject private var session = GameSession()
+    @StateObject private var updater = ReleaseUpdater()
     @AppStorage("displayPreset") private var display = DisplayPreset.game
     @AppStorage("showMetalHUD") private var showHUD = false
     @State private var showConflict = false
@@ -521,6 +522,7 @@ private struct LauncherView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .disabled(updater.isInstalling)
 
             if !session.message.isEmpty {
                 Text(session.message).font(.callout).foregroundStyle(.secondary)
@@ -546,7 +548,7 @@ private struct LauncherView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .disabled(session.operation != nil)
+                .disabled(session.operation != nil || updater.isInstalling)
             }
 
             GroupBox("MetalSharp Wine") {
@@ -562,7 +564,7 @@ private struct LauncherView: View {
                     }
                     Button("Locate…", action: session.locateRuntime)
                 }
-                .disabled(session.operation != nil)
+                .disabled(session.operation != nil || updater.isInstalling)
             }
 
             GroupBox("Graphics") {
@@ -575,9 +577,37 @@ private struct LauncherView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+
+            VStack(alignment: .leading, spacing: 6) {
+                if let message = updater.message {
+                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Button("Check for Updates") { updater.check() }
+                        .disabled(updater.isChecking || updater.isInstalling)
+                    if updater.isChecking || updater.isInstalling {
+                        ProgressView().controlSize(.small)
+                    }
+                    Spacer()
+                    if updater.failed {
+                        Link("GitHub Release", destination: MacbonkRelease.releasePage)
+                            .font(.footnote)
+                    }
+                    if updater.release != nil {
+                        Button("Update and Relaunch", action: updater.install)
+                            .disabled(session.operation != nil || showConflict
+                                      || updater.isChecking || updater.isInstalling)
+                            .help("Available while Megabonk and Steam Cloud are idle.")
+                    }
+                }
+            }
         }
         .padding(24)
-        .onAppear(perform: session.discover)
+        .onAppear {
+            session.discover()
+            updater.checkOnLaunch()
+        }
         .onReceive(timer) { _ in session.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             session.stop()
