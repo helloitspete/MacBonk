@@ -4,42 +4,53 @@ Run the Windows Steam edition of [Megabonk](https://store.steampowered.com/app/3
 
 ## Requirements
 
-- An Apple silicon Mac running macOS 27 or later.
-- The **arm64** [MetalSharp Wine release](https://github.com/metalsharp/MetalSharp-Wine/releases), version 17.0 or later. Place `MetalSharp-Wine.app` in `/Applications` or `~/Applications`.
-- A Steam account with access to the Windows edition of Megabonk. Steam installs and verifies the game on your Mac.
+- Apple silicon and macOS 27 or later.
+- Online setup and a Steam account with access to the Windows edition of Megabonk.
 
 ## Set up and launch
 
-1. Download the arm64 ZIP from [GitHub Releases](https://github.com/helloitspete/MacBonk/releases/latest), unzip it, and open `MacBonk.app`. If you put MetalSharp Wine elsewhere, use **Choose App…** and select it.
-2. Click **Install Steam**. Keep the Windows Steam installer’s default location. If you already use a Wine prefix with Windows Steam and Megabonk in its default library, choose **Wine Prefix → Choose Existing…** and select that prefix.
-3. Click **Open Steam**, sign in, and install **Megabonk** in Steam’s default library. For an existing installation, use **Properties → Installed Files → Verify integrity of game files** in Steam.
-4. Return to MacBonk and click **Play**. Use **Refresh** if Steam finished the download while MacBonk was open.
+Download [MacBonk v0.2.0](https://github.com/helloitspete/MacBonk/releases/tag/v0.2.0), extract the ZIP, and open `MacBonk.app`. It locates MetalSharp Wine 17.0 or downloads and verifies the pinned arm64 release automatically. It also downloads Valve's Windows Steam installer and sets it up privately.
 
-The app uses Mullion and CrossArch with your in-game graphics settings. It disables the Metal HUD and per-frame logging. The app ZIP contains the MacBonk launcher. MetalSharp Wine and Steam supply the runtime and game files separately.
+The v0.2.0 release is ad-hoc signed and unnotarized. If macOS blocks the download, you can [build the app locally](#build-the-app).
 
-The first release is ad-hoc signed and has no Apple notarization. macOS may block the downloaded app. You can [build it locally](#build-the-app) with Xcode or use the Terminal launcher below. [Apple’s guide to app security](https://support.apple.com/en-us/102445)
+1. Sign in inside the Steam window. Steam handles the request to install Megabonk. Click **Install** if the request needs to be reopened.
+2. If Steam requires a purchase, use **Steam Store**, then click **Refresh Library** to reopen the game's Steam library page and refresh installation status. Steam makes the access decision.
+3. Choose a display setting and click **Play**. MacBonk requests CrossArch and uses Mullion. Leave **Display** on **Game settings** to use the game's own settings. The optional Metal HUD displays performance without enabling per-frame logging.
+4. Quit the game before ending the Steam session so Steam has time to sync any cloud saves.
 
-### Terminal launcher
+### Steam privacy
 
-From the repository directory, run these commands. Install Megabonk in Windows Steam before running `play`.
+MacBonk leaves authentication to Valve's client. It does not read login fields, Steam IDs, passwords, or tokens. The Windows prefix and Steam client live on an encrypted temporary volume whose key is generated per session. MacBonk detaches the volume when the session ends or the app exits, and removes the encrypted image. Sign in again to start a new session. Steam may keep activity and cloud data on its servers.
 
-```sh
-./macbonk install-steam
-./macbonk steam
-./macbonk play
-```
+The cached runtime, installed game files, pending game downloads, and MacBonk graphics preferences remain. Local game saves in the disposable prefix end with the session, so use Steam Cloud for progress you want to keep.
+
+### Download size
+
+The launcher ZIP is small. The first automatic Wine download is about 1.63 GB, and the installed runtime uses about 3.6 GiB. Steam and Megabonk are downloaded separately. MetalSharp's official arm64 app includes extra compatibility components, including a Linux engine. FEX is a CPU translator used within compatibility runtimes, and still needs Wine to run Windows Steam. [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine) · [FEX](https://fex-emu.com/)
 
 ### Build the app
 
-On an Apple silicon Mac with Xcode and a macOS 27 SDK:
+On Apple silicon with Xcode and a macOS 27 SDK:
 
 ```sh
-./scripts/package-app 0.1.0
-ditto -x -k dist/MacBonk-v0.1.0-arm64.zip dist
+./scripts/package-app 0.2.0
+ditto -x -k dist/MacBonk-v0.2.0-arm64.zip dist
 open dist/MacBonk.app
 ```
 
-The build writes the app ZIP and SHA-256 checksum to `dist/`.
+The build writes the app ZIP and SHA-256 checksum to `dist/`. The local build is ad-hoc signed. To package with a local copy of the original signed arm64 runtime, set `MACBONK_BUNDLE_WINE_APP` to its app path. The resulting `-bundled.zip` includes Wine and skips the first-run Wine download.
+
+### Sign and notarize a release
+
+Import an Apple **Developer ID Application** certificate and its matching private key into Keychain. Store notarization credentials in a local `notarytool` Keychain profile. [Apple's notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution/)
+
+```sh
+MACBONK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
+MACBONK_NOTARY_PROFILE='MacBonk' \
+./scripts/package-app 0.2.0
+```
+
+The script signs with hardened runtime and a secure timestamp, submits the app to Apple, and staples the accepted ticket. It verifies the extracted release ZIP before writing the distribution files.
 
 ## Warmed benchmark
 
@@ -57,13 +68,13 @@ At the original graphics settings, warmed Mullion averaged 120.0 FPS with zero f
 
 ## Where the files live
 
-The default prefix is `~/Library/Application Support/MacBonk/prefix`. Steam manages the game files under `drive_c/Program Files (x86)/Steam/steamapps/common/Megabonk` inside that prefix. Keep game data, saves, and runtime downloads outside the repository. Use `MACBONK_WINE_APP` to point to an app installed elsewhere, or `MACBONK_PREFIX` to use another dedicated prefix with Steam and Megabonk in the same layout.
+MacBonk caches the runtime and Steam-managed game data under `~/Library/Application Support/MacBonk`. Temporary Steam sessions use their own encrypted volume. The app leaves existing Steam installations and legacy MacBonk prefixes in place.
 
 ## Troubleshooting
 
-- **Game missing.** Open `./macbonk steam` and check that the Windows client has installed Megabonk in its default library. The standard macOS Steam client uses a separate library.
-- **Steam installer missing.** Use the [Windows installer from Valve](https://store.steampowered.com/about/) and follow the [MetalSharp Wine Steam setup guide](https://github.com/metalsharp/MetalSharp-Wine/blob/main/docs/stores/steam.md) using the MacBonk prefix above.
-- **Custom launch settings already exist.** Merge `METALSHARP_CROSSARCHITECTURE=1` and `GRAPHICS_BACKEND=dxmt` into the settings under the game's `.metalsharp` folder. `launch.local.env` takes precedence over `launch.env`. Then launch the game from `./macbonk steam`.
+- **Game missing.** Click **Open Steam** and check its Windows library. If the client already has the game files from another MacBonk session, click **Install** to let Steam discover and verify them.
+- **Setup fails.** Check your connection and disk space, then click **Start Steam Session**. The download can be reused after Wine is installed.
+- **Full screen or resolution.** Choose **Game settings** if you want Megabonk's own video configuration to control the display.
 - **Checking CrossArch.** The runtime can fall back to FEX if CrossArch fails to load. Confirm the active translator in the runtime diagnostics before comparing performance. [MetalSharp Wine release notes](https://github.com/metalsharp/MetalSharp-Wine/releases)
 
 MacBonk is an unofficial launcher. It contains only launcher code and documentation. Megabonk, Steam, and MetalSharp Wine are supplied separately by their respective publishers.

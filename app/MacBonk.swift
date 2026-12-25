@@ -1,146 +1,139 @@
 import AppKit
+import Combine
 import SwiftUI
-import UniformTypeIdentifiers
 
-private let runtimeDownloads = URL(string: "https://github.com/metalsharp/MetalSharp-Wine/releases")!
-private let setupGuide = URL(string: "https://github.com/helloitspete/MacBonk#setup-and-launch")!
+private enum DisplayPreset: String, CaseIterable, Identifiable {
+    case game, window720, window1080, fullscreen
+    var id: Self { self }
 
-private enum Action: String {
-    case install = "install-steam"
-    case steam
-    case play
-
-    var startingMessage: String {
+    var name: String {
         switch self {
-        case .install: "Starting the Windows Steam installer…"
-        case .steam: "Starting Steam. Sign in and install Megabonk in its default library."
-        case .play: "Sending Megabonk’s launch request to Steam…"
+        case .game: "Game settings"
+        case .window720: "720p window"
+        case .window1080: "1080p window"
+        case .fullscreen: "Full screen"
         }
     }
 }
 
 @MainActor
-private final class Launcher: ObservableObject {
-    @Published private(set) var runtime: URL?
-    @Published private(set) var steamInstalled = false
-    @Published private(set) var gameInstalled = false
+private final class SteamSession: ObservableObject {
+    @Published private(set) var phase = "preparing"
+    @Published private(set) var installed = false
     @Published private(set) var message = ""
-    @Published private(set) var lastLog: URL?
-    @Published private(set) var active: [Action: Process] = [:]
 
     private let files = FileManager.default
-    private let defaults = UserDefaults.standard
-    private let environment = ProcessInfo.processInfo.environment
+    private var control: URL?
+    private var supervisor: Process?
+    private var request: Process?
+    private var initialized = false
 
-    private var prefix: URL {
-        if let path = defaults.string(forKey: "winePrefix") ?? environment["MACBONK_PREFIX"] {
-            return URL(fileURLWithPath: path, isDirectory: true)
-        }
-        return files.homeDirectoryForCurrentUser
-            .appending(path: "Library/Application Support/MacBonk/prefix", directoryHint: .isDirectory)
+    private var support: URL {
+        files.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/MacBonk")
     }
 
-    func refresh() {
-        let steam = prefix.appending(path: "drive_c/Program Files (x86)/Steam")
-        let steamapps = steam.appending(path: "steamapps")
-        steamInstalled = files.fileExists(atPath: steam.appending(path: "steam.exe").path)
-        gameInstalled = steamInstalled
-            && files.fileExists(atPath: steamapps.appending(path: "appmanifest_3405340.acf").path)
-            && files.fileExists(atPath: steamapps.appending(path: "common/Megabonk/Megabonk.exe").path)
-
-        let configured = defaults.string(forKey: "wineApp") ?? environment["MACBONK_WINE_APP"]
-        let candidates: [String?] = [
-            configured,
-            "/Applications/MetalSharp-Wine.app",
-            files.homeDirectoryForCurrentUser.appending(path: "Applications/MetalSharp-Wine.app").path
+    private var runtime: URL {
+        let bundled = Bundle.main.bundleURL.appending(path: "Contents/Helpers/MetalSharp-Wine.app")
+        let cached = support.appending(path: "Runtime-17.0/MetalSharp-Wine.app")
+        let candidates = [
+            bundled,
+            cached,
+            URL(fileURLWithPath: "/Applications/MetalSharp-Wine.app"),
+            files.homeDirectoryForCurrentUser.appending(path: "Applications/MetalSharp-Wine.app")
         ]
-        runtime = candidates.compactMap { $0 }.map { URL(fileURLWithPath: $0) }.first { url in
-            files.isExecutableFile(atPath: url.appending(path: "Contents/MacOS/wine").path)
-        }
+        return candidates.first {
+            let executable = $0.appending(path: "Contents/MacOS/wine")
+            return files.isExecutableFile(atPath: executable.path)
+                && Bundle(url: $0)?.infoDictionary?["CFBundleShortVersionString"] as? String == "17.0"
+        } ?? cached
     }
 
-    func chooseRuntime() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose arm64 MetalSharp Wine"
-        panel.allowedContentTypes = [.applicationBundle]
-        if panel.runModal() == .OK, let url = panel.url {
-            guard files.isExecutableFile(atPath: url.appending(path: "Contents/MacOS/wine").path) else {
-                message = "Choose MetalSharp-Wine.app from the arm64 release."
-                return
-            }
-            defaults.set(url.path, forKey: "wineApp")
-            message = ""
-            refresh()
-        }
+    func startIfNeeded() {
+        guard !initialized else { return }
+        initialized = true
+        start()
     }
 
-    func choosePrefix() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose a Wine Prefix"
-        panel.message = "Select the folder that contains the Windows drive_c directory."
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        if panel.runModal() == .OK, let url = panel.url {
-            guard files.fileExists(atPath: url.appending(path: "drive_c").path) else {
-                message = "The selected folder must contain a drive_c directory."
-                return
-            }
-            defaults.set(url.path, forKey: "winePrefix")
-            message = ""
-            refresh()
-        }
-    }
-
-    func useDefaultPrefix() {
-        defaults.removeObject(forKey: "winePrefix")
-        message = ""
-        refresh()
-    }
-
-    func run(_ action: Action) {
-        refresh()
-        guard active[action] == nil, active[.install] == nil,
-              let runtime, let script = Bundle.main.url(forResource: "macbonk", withExtension: nil) else {
+    func start() {
+        guard supervisor == nil, let helper = Bundle.main.url(forResource: "steam-session", withExtension: nil) else {
             return
         }
-        let directory = files.homeDirectoryForCurrentUser.appending(path: "Library/Logs/MacBonk")
-        let log = directory.appending(path: "\(action.rawValue).log")
+        phase = "preparing"
+        message = ""
+        let directory = files.temporaryDirectory.appending(path: "MacBonkSession-\(UUID().uuidString)")
         do {
-            try files.createDirectory(at: directory, withIntermediateDirectories: true)
-            try Data().write(to: log, options: .atomic)
-            let output = try FileHandle(forWritingTo: log)
+            try files.createDirectory(at: directory, withIntermediateDirectories: false,
+                                      attributes: [.posixPermissions: 0o700])
+            control = directory
             let process = Process()
-            process.executableURL = script
-            process.arguments = [action.rawValue]
-            var childEnvironment = environment
-            childEnvironment["MACBONK_WINE_APP"] = runtime.path
-            childEnvironment["MACBONK_PREFIX"] = prefix.path
-            process.environment = childEnvironment
-            process.standardOutput = output
-            process.standardError = output
+            process.executableURL = helper
+            process.arguments = ["start", directory.path, runtime.path,
+                                 String(ProcessInfo.processInfo.processIdentifier),
+                                 support.appending(path: "GameFiles").path]
+            process.standardOutput = FileHandle.nullDevice
+            process.standardError = FileHandle.nullDevice
             process.terminationHandler = { [weak self] process in
-                let code = process.terminationStatus
-                try? output.close()
+                let exitCode = process.terminationStatus
                 Task { @MainActor in
                     guard let self else { return }
-                    self.active.removeValue(forKey: action)
+                    self.supervisor = nil
                     self.refresh()
-                    if code != 0 {
-                        self.lastLog = log
-                        self.message = "The \(action.rawValue) command failed. Open the log for details."
-                    } else if action == .install {
-                        self.message = "Open Steam to sign in and install Megabonk."
-                    } else if action == .play {
-                        self.message = "Steam received the launch request."
-                    }
+                    if exitCode != 0 && self.phase != "cleanup-failed" { self.phase = "failed" }
                 }
             }
             try process.run()
-            active[action] = process
-            lastLog = log
-            message = action.startingMessage
+            supervisor = process
         } catch {
-            message = "Couldn’t start \(action.rawValue): \(error.localizedDescription)"
+            phase = "failed"
+            message = error.localizedDescription
+        }
+    }
+
+    func refresh() {
+        guard let control else { return }
+        if let value = try? String(contentsOf: control.appending(path: "phase"), encoding: .utf8) {
+            let state = value.trimmingCharacters(in: .whitespacesAndNewlines)
+            if phase != state { phase = state }
+        }
+        let steamapps = control.appending(path: "volume/prefix/drive_c/Program Files (x86)/Steam/steamapps")
+        let found = phase == "ready"
+            && files.fileExists(atPath: steamapps.appending(path: "appmanifest_3405340.acf").path)
+            && files.fileExists(atPath: steamapps.appending(path: "common/Megabonk/Megabonk.exe").path)
+        if installed != found { installed = found }
+    }
+
+    func stop() {
+        guard let control, supervisor != nil else { return }
+        try? Data().write(to: control.appending(path: "stop"), options: .atomic)
+    }
+
+    func perform(_ action: String, display: DisplayPreset = .game, hud: Bool = false) {
+        refresh()
+        guard phase == "ready", let control, request?.isRunning != true,
+              let helper = Bundle.main.url(forResource: "steam-session", withExtension: nil) else { return }
+        message = ""
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = [action, control.path, runtime.path]
+        var environment = ProcessInfo.processInfo.environment
+        environment["MACBONK_DISPLAY"] = display.rawValue
+        environment["MACBONK_METAL_HUD"] = hud ? "1" : "0"
+        process.environment = environment
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] process in
+            let exitCode = process.terminationStatus
+            Task { @MainActor in
+                guard let self else { return }
+                self.refresh()
+                if exitCode != 0 { self.message = "Steam couldn’t open this action. Open Steam and try again." }
+            }
+        }
+        do {
+            try process.run()
+            request = process
+        } catch {
+            message = error.localizedDescription
         }
     }
 }
@@ -149,92 +142,102 @@ private final class Launcher: ObservableObject {
 struct MacBonkApp: App {
     var body: some Scene {
         Window("MacBonk", id: "launcher") {
-            LauncherView()
-                .frame(width: 480)
+            LauncherView().frame(width: 485)
         }
         .windowResizability(.contentSize)
     }
 }
 
 private struct LauncherView: View {
-    @StateObject private var launcher = Launcher()
+    @StateObject private var session = SteamSession()
+    @AppStorage("displayPreset") private var display = DisplayPreset.game
+    @AppStorage("showMetalHUD") private var showHUD = false
+    private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("MacBonk").font(.largeTitle.weight(.semibold))
-                Text("Megabonk with CrossArch and Mullion")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 12) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .frame(width: 60, height: 60)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("MacBonk").font(.largeTitle.weight(.semibold))
+                    Text("Megabonk with CrossArch and Mullion").foregroundStyle(.secondary)
+                }
+            }
+
+            GroupBox("Steam") {
+                VStack(alignment: .leading, spacing: 9) {
+                    Text(status).foregroundStyle(.secondary)
+                    HStack {
+                        if session.phase == "ready" {
+                            Button("Open Steam") { session.perform("steam") }
+                            Button("Refresh Library") { session.perform("library") }
+                            Spacer()
+                            if session.installed {
+                                Button("Play") { session.perform("play", display: display, hud: showHUD) }
+                                    .buttonStyle(.borderedProminent)
+                            } else {
+                                Button("Steam Store") { session.perform("store") }
+                                Button("Install") { session.perform("install") }
+                                    .buttonStyle(.borderedProminent)
+                            }
+                        } else if ["failed", "ended"].contains(session.phase) {
+                            Button("Start Steam Session", action: session.start)
+                                .buttonStyle(.borderedProminent)
+                        } else if session.phase != "cleanup-failed" {
+                            ProgressView().controlSize(.small)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            GroupBox("Graphics") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Display", selection: $display) {
+                        ForEach(DisplayPreset.allCases) { preset in Text(preset.name).tag(preset) }
+                    }
+                    Toggle("Show Metal performance HUD", isOn: $showHUD)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+
+            if !session.message.isEmpty {
+                Text(session.message).font(.callout).foregroundStyle(.secondary)
+            }
+
+            HStack(alignment: .top) {
+                Text("Sign in inside Steam. Quitting MacBonk ends the private Steam session.")
+                    .font(.footnote)
                     .foregroundStyle(.secondary)
-            }
-
-            GroupBox("MetalSharp Wine") {
-                HStack {
-                    Text(launcher.runtime?.lastPathComponent ?? "Install the arm64 runtime.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Choose App…", action: launcher.chooseRuntime)
-                        .disabled(!launcher.active.isEmpty)
-                    if launcher.runtime == nil {
-                        Link("Download", destination: runtimeDownloads)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            GroupBox("Windows Steam") {
-                HStack {
-                    Text(launcher.steamInstalled ? "Steam is installed." : "Set up Windows Steam.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Menu("Wine Prefix") {
-                        Button("Choose Existing…", action: launcher.choosePrefix)
-                        Button("Use Default", action: launcher.useDefaultPrefix)
-                    }
-                    .fixedSize()
-                    .disabled(!launcher.active.isEmpty)
-                    if launcher.steamInstalled {
-                        Button("Open Steam") { launcher.run(.steam) }
-                            .disabled(launcher.runtime == nil || launcher.active[.steam] != nil || launcher.active[.install] != nil)
-                    } else {
-                        Button("Install Steam") { launcher.run(.install) }
-                            .disabled(launcher.runtime == nil || launcher.active[.install] != nil)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            GroupBox("Megabonk") {
-                HStack {
-                    Text(launcher.gameInstalled ? "Installed in Steam’s default library." : "Install Megabonk through Windows Steam.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Play") { launcher.run(.play) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(launcher.runtime == nil || !launcher.gameInstalled
-                                  || launcher.active[.play] != nil || launcher.active[.install] != nil)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            if !launcher.message.isEmpty {
-                Text(launcher.message).font(.callout)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-
-            HStack {
-                Link("Setup Guide", destination: setupGuide)
                 Spacer()
-                if let log = launcher.lastLog {
-                    Button("Show Log") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
+                if session.phase == "ready" {
+                    Button("End Session", action: session.stop)
                 }
-                Button("Refresh", action: launcher.refresh)
             }
         }
         .padding(24)
-        .onAppear(perform: launcher.refresh)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            launcher.refresh()
+        .onAppear(perform: session.startIfNeeded)
+        .onReceive(timer) { _ in session.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            session.stop()
+        }
+    }
+
+    private var status: String {
+        switch session.phase {
+        case "runtime": "Downloading MetalSharp Wine. The first setup downloads about 1.6 GB."
+        case "downloading": "Downloading Steam from Valve…"
+        case "installing": "Setting up Windows Steam…"
+        case "ready":
+            session.installed
+                ? "Megabonk is installed. Steam checks access when you play."
+                : "Sign in to Steam, then choose Install. If Steam asks you to buy Megabonk, open the store and refresh afterward."
+        case "failed": "Steam setup couldn’t finish. Check your connection and available disk space, then try again."
+        case "ended": "Steam session ended. Start a new session to sign in again."
+        case "cleanup-failed": "The encrypted Steam volume couldn’t be ejected. Quit Steam and eject MacBonk Steam in Finder."
+        default: "Preparing a private Steam session…"
         }
     }
 }

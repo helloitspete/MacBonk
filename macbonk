@@ -56,6 +56,17 @@ game_dir="$steamapps/common/Megabonk"
 [[ -f $steamapps/appmanifest_3405340.acf && -f $game_dir/Megabonk.exe ]] ||
   fail 'Install Megabonk through Windows Steam in this prefix’s default library.'
 
+launch_args=(steam://run/3405340)
+case ${MACBONK_DISPLAY:-game} in
+  game) ;;
+  window720) launch_args=(-applaunch 3405340 -screen-fullscreen 0 -screen-width 1280 -screen-height 720) ;;
+  window1080) launch_args=(-applaunch 3405340 -screen-fullscreen 0 -screen-width 1920 -screen-height 1080) ;;
+  fullscreen) launch_args=(-applaunch 3405340 -screen-fullscreen 1) ;;
+  *) fail 'Unknown display preset.' ;;
+esac
+hud=${MACBONK_METAL_HUD:-0}
+[[ $hud == 0 || $hud == 1 ]] || fail 'Choose 0 or 1 for the Metal HUD.'
+
 # MetalSharp Wine reads per-game launch settings even when Steam is already open.
 settings_dir="$game_dir/.metalsharp"
 settings="$settings_dir/launch.env"
@@ -73,8 +84,8 @@ trap 'rm -f "$pending_settings"' EXIT
 printf '%s\n' "$managed_header" \
   "GRAPHICS_BACKEND=$GRAPHICS_BACKEND" \
   'METALSHARP_CROSSARCHITECTURE=1' \
-  'MTL_HUD_ENABLED=0' \
+  "MTL_HUD_ENABLED=$hud" \
   'MTL_HUD_LOG_ENABLED=0' > "$pending_settings"
 mv -f "$pending_settings" "$settings"
 
-exec "$wine" ./steam.exe steam://run/3405340
+exec "$wine" ./steam.exe "${launch_args[@]}"

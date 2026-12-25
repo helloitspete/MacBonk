@@ -7,6 +7,27 @@ if [[ $# -ne 1 || ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 2
 fi
 
+fail() {
+  printf 'MacBonk packaging: %s\n' "$1" >&2
+  exit 1
+}
+
+identity=${MACBONK_SIGN_IDENTITY:-}
+profile=${MACBONK_NOTARY_PROFILE:-}
+if [[ -n $identity || -n $profile ]]; then
+  [[ -n $identity && -n $profile ]] ||
+    fail 'Set both MACBONK_SIGN_IDENTITY and MACBONK_NOTARY_PROFILE for distribution.'
+  if ! security find-identity -v -p codesigning | awk -F '"' -v identity="$identity" '
+    $2 ~ /^Developer ID Application:/ {
+      split($1, fields, " ")
+      if ($2 == identity || tolower(fields[2]) == tolower(identity)) found = 1
+    }
+    END { exit !found }
+  '; then
+    fail 'The selected Developer ID Application identity is unavailable in Keychain.'
+  fi
+fi
+
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 out="$root/dist"
 mkdir -p "$out"
@@ -24,6 +45,7 @@ cat > "$contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>MacBonk</string>
   <key>CFBundleExecutable</key><string>MacBonk</string>
   <key>CFBundleIdentifier</key><string>io.github.helloitspete.MacBonk</string>
+  <key>CFBundleIconFile</key><string>MacBonk.icns</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>MacBonk</string>
   <key>CFBundlePackageType</key><string>APPL</string>
@@ -38,12 +60,62 @@ xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
   -module-cache-path "$stage/ModuleCache" "$root/app/MacBonk.swift" -o "$contents/MacOS/MacBonk"
 install -m 755 "$root/macbonk" "$contents/Resources/macbonk"
+install -m 755 "$root/app/steam-session" "$contents/Resources/steam-session"
+iconset="$stage/MacBonk.iconset"
+mkdir -p "$iconset"
+for size in 16 32 128 256 512; do
+  sips -z "$size" "$size" "$root/app/Assets/MacBonk.png" \
+    --out "$iconset/icon_${size}x${size}.png" >/dev/null
+  sips -z "$((size * 2))" "$((size * 2))" "$root/app/Assets/MacBonk.png" \
+    --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns -o "$contents/Resources/MacBonk.icns" "$iconset"
+
+if [[ -n ${MACBONK_BUNDLE_WINE_APP:-} ]]; then
+  [[ -x $MACBONK_BUNDLE_WINE_APP/Contents/MacOS/wine ]] ||
+    fail 'MACBONK_BUNDLE_WINE_APP must point to the upstream arm64 Wine app.'
+  [[ $(/usr/bin/file -b "$MACBONK_BUNDLE_WINE_APP/Contents/MacOS/wine") == *arm64* ]] ||
+    fail 'Choose the arm64 MetalSharp Wine runtime.'
+  codesign --verify --deep --strict "$MACBONK_BUNDLE_WINE_APP"
+  mkdir -p "$contents/Helpers"
+  ditto "$MACBONK_BUNDLE_WINE_APP" "$contents/Helpers/MetalSharp-Wine.app"
+fi
+
 plutil -lint "$contents/Info.plist"
-codesign --force --sign - "$app"
+if [[ -n $identity ]]; then
+  codesign --force --sign "$identity" --options runtime --timestamp "$app"
+else
+  codesign --force --sign - "$app"
+fi
 codesign --verify --strict "$app"
 
+if [[ -n $profile ]]; then
+  submission="$stage/notary-submission.zip"
+  result="$stage/notary-result.json"
+  ditto -c -k --sequesterRsrc --keepParent "$app" "$submission"
+  xcrun notarytool submit "$submission" --keychain-profile "$profile" \
+    --wait --output-format json > "$result" || {
+    cat "$result" >&2
+    fail 'Apple notarization submission failed.'
+  }
+  cat "$result"
+  [[ $(plutil -extract status raw -o - "$result") == Accepted ]] ||
+    fail 'Apple did not accept the notarization submission.'
+  xcrun stapler staple "$app"
+fi
+
 archive="MacBonk-v$version-arm64.zip"
+if [[ -n ${MACBONK_BUNDLE_WINE_APP:-} ]]; then
+  archive="MacBonk-v$version-arm64-bundled.zip"
+fi
 ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$archive"
+if [[ -n $profile ]]; then
+  ditto -x -k "$stage/$archive" "$stage/verify"
+  extracted="$stage/verify/MacBonk.app"
+  codesign --verify --strict "$extracted"
+  xcrun stapler validate "$extracted"
+  spctl --assess --type execute --verbose=2 "$extracted"
+fi
 (
   cd "$stage"
   shasum -a 256 "$archive" > "$archive.sha256"
