@@ -9,7 +9,7 @@ Run the Windows edition of [Megabonk](https://store.steampowered.com/app/3405340
 
 ## Set up and launch
 
-Download [Macbonk.zip](https://github.com/helloitspete/MacBonk/releases/download/v0.2.3/Macbonk.zip), extract it, and replace your existing `Macbonk.app` to update.
+Download [Macbonk.zip](https://github.com/helloitspete/MacBonk/releases/latest/download/Macbonk.zip), extract it, and replace your existing `Macbonk.app` to update.
 
 > [!IMPORTANT]
 > **First launch on macOS.** The v0.2.3 app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
