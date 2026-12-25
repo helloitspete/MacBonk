@@ -69,7 +69,7 @@ supervisor=$$
 watchdog=$!
 
 run() {
-  "$@" &
+  "$@" <&0 &
   child=$!
   local status=0
   wait "$child" || status=$?
@@ -77,26 +77,32 @@ run() {
   return "$status"
 }
 
+private_home() {
+  mkdir -p "$mount"
+  local key
+  key=$(/usr/bin/openssl rand -hex 32)
+  printf '%s\0' "$key" | /usr/bin/hdiutil create -quiet -size 8g -fs APFS -type SPARSE \
+    -volname "Macbonk Steam Session" -encryption AES-256 -stdinpass "$image"
+  printf '%s\0' "$key" | /usr/bin/hdiutil attach -quiet -nobrowse -mountpoint "$mount" -stdinpass "$image"
+  mounted=1
+  export HOME="$mount/home" CFFIXED_USER_HOME="$mount/home" TMPDIR="$mount/tmp/"
+  export XDG_CACHE_HOME="$mount/cache" XDG_CONFIG_HOME="$mount/config" DOTNET_CLI_HOME="$mount/home"
+  export DOTNET_EnableDiagnostics=0 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_BUNDLE_EXTRACT_BASE_DIR="$mount/tmp"
+  mkdir -p "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME"
+  cd "$HOME"
+}
+
 case $operation in
   download)
     # Keep the working directory, account.config, SteamKit state, and temporary files
     # on a disposable encrypted volume. Only game files are copied out.
-    mkdir -p "$mount" "$(dirname "$location")"
+    mkdir -p "$(dirname "$location")"
     [[ ! -e $location ]]
     mkdir "$location.installing"
     lock="$location.installing"
-    key=$(/usr/bin/openssl rand -hex 32)
-    printf '%s\0' "$key" | /usr/bin/hdiutil create -quiet -size 8g -fs APFS -type SPARSE \
-      -volname "Macbonk Download" -encryption AES-256 -stdinpass "$image"
-    printf '%s\0' "$key" | /usr/bin/hdiutil attach -quiet -nobrowse -mountpoint "$mount" -stdinpass "$image"
-    mounted=1
-    unset key
-    export HOME="$mount/home" CFFIXED_USER_HOME="$mount/home" TMPDIR="$mount/tmp/"
-    export XDG_CACHE_HOME="$mount/cache" XDG_CONFIG_HOME="$mount/config" DOTNET_CLI_HOME="$mount/home"
-    export DOTNET_EnableDiagnostics=0 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_BUNDLE_EXTRACT_BASE_DIR="$mount/tmp"
-    mkdir -p "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$mount/game"
     tool="$(dirname "$0")/DepotDownloader"
-    cd "$HOME"
+    private_home
+    mkdir "$mount/game"
     phase connecting
     run "$tool" -app 3405340 -depot 3405342 -os windows -qr -dir "$mount/game" </dev/null
     [[ -f $mount/game/Megabonk.exe && -f $mount/game/GameAssembly.dll &&
@@ -118,6 +124,14 @@ case $operation in
     mv "$stage" "$location"
     stage=
     phase downloaded
+    ;;
+  cloud-login|cloud-sync|cloud-pull|cloud-push)
+    tool="$(dirname "$0")/MacbonkCloud"
+    private_home
+    phase connecting
+    run "$tool" "${operation#cloud-}" "$location"
+    cd "$control"
+    phase finished
     ;;
   play)
     runtime=$5

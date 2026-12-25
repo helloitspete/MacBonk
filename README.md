@@ -9,10 +9,10 @@ Run the Windows edition of [Megabonk](https://store.steampowered.com/app/3405340
 
 ## Set up and launch
 
-Download `Macbonk.zip`, extract it into a folder without an existing Macbonk app, and open `Macbonk.app`. If an older copy is already in the destination folder, macOS may append a number to the extracted app name. [Macbonk v0.2.1](https://github.com/helloitspete/MacBonk/releases/tag/v0.2.1)
+Download `Macbonk.zip`, extract it into a folder without an existing Macbonk app, and open `Macbonk.app`. If an older copy is already in the destination folder, macOS may append a number to the extracted app name. [Macbonk v0.2.2](https://github.com/helloitspete/MacBonk/releases/tag/v0.2.2)
 
 > [!IMPORTANT]
-> **First launch on macOS.** The v0.2.1 app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
+> **First launch on macOS.** The v0.2.2 app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
 >
 > 1. Double-click the app and dismiss the warning.
 > 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
@@ -26,18 +26,24 @@ Download `Macbonk.zip`, extract it into a folder without an existing Macbonk app
 
 DepotDownloader runs without the remember-password flag. Macbonk puts its working directory, login state, and temporary files on a disposable encrypted volume. The QR code is displayed from memory. When the download finishes or is cancelled, Macbonk closes the process and removes the encrypted image. Each new download asks for a new QR sign-in. Valve manages the approval in its Steam mobile app.
 
-Macbonk keeps the game files, Wine runtime, graphics preferences, and a separate Wine prefix for gameplay. The direct launch uses local saves. Steam Cloud sync, achievements, and the Steam overlay require a Steam client session.
+Macbonk keeps the game files, Wine runtime, graphics preferences, and a separate Wine prefix for gameplay. The direct launch uses local saves. Steam achievements and the Steam overlay require a compatible Steamworks client session.
+
+### Steam Cloud
+
+Opt in with **Sign In with Steam** and scan the QR code with the Steam mobile app. Macbonk stores the reusable Steam Cloud session in macOS Keychain and shows the signed-in username and last confirmed sync time in your local time. **Log Out** removes the saved session from this Mac. Game downloads use the separate disposable DepotDownloader sign-in.
+
+Macbonk syncs before play and after a normal game exit. **Sync Progress** checks both copies on demand. If only one copy changed since the last confirmed sync, Macbonk transfers that copy. If both changed or there is no common baseline, it shows both timestamps and asks which to keep. Each transfer backs up the save it replaces beside the `CloudDir` folder. Steam Cloud uploads are checked against the saved server revision before and after transfer. [SteamKit source](https://github.com/SteamRE/SteamKit/tree/3.5.0) · [QRCoder source](https://github.com/Shane32/QRCoder/tree/v1.6.0)
 
 ### Download size
 
-The app ZIP includes the approximately 32 MB Apple silicon build of DepotDownloader. The Windows game download is about 171 MiB. If Macbonk needs to fetch MetalSharp Wine on first play, that download is about 1.63 GB and uses about 3.6 GiB installed. [DepotDownloader 3.4.0 source and license](https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0) · [Megabonk Windows depot](https://steamdb.info/depot/3405342/) · [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine)
+The app ZIP includes the Apple silicon builds of DepotDownloader and the Steam Cloud helper. The Windows game download is about 171 MiB. If Macbonk needs to fetch MetalSharp Wine on first play, that download is about 1.63 GB and uses about 3.6 GiB installed. [DepotDownloader 3.4.0 source and license](https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0) · [Megabonk Windows depot](https://steamdb.info/depot/3405342/) · [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine)
 
 ### Build the app
 
-On Apple silicon with Xcode and a macOS 27 SDK:
+On Apple silicon with Xcode, a macOS 27 SDK, and the .NET 10 SDK:
 
 ```sh
-./scripts/package-app 0.2.1
+./scripts/package-app 0.2.2
 ditto -x -k dist/Macbonk.zip dist
 open dist/Macbonk.app
 ```
@@ -51,7 +57,7 @@ Import an Apple **Developer ID Application** certificate and its matching privat
 ```sh
 MACBONK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
 MACBONK_NOTARY_PROFILE='MacBonk' \
-./scripts/package-app 0.2.1
+./scripts/package-app 0.2.2
 ```
 
 The script signs with hardened runtime and a secure timestamp, submits the app to Apple, and staples the accepted ticket. It verifies the extracted release ZIP before writing the distribution files.
@@ -73,6 +79,12 @@ At the original graphics settings, warmed Mullion averaged 120.0 FPS with zero f
 ## Where the files live
 
 Macbonk keeps the runtime, downloaded game, and gameplay prefix under `~/Library/Application Support/MacBonk`. The normal download goes to `GameFiles/Megabonk`. The launcher also recognizes complete game files previously installed under `GameFiles/common/Megabonk`.
+
+## Known issues
+
+- **In-game leaderboards** can stay on the loading spinner. Macbonk does not load Global or Friends rankings in the client-free game session.
+- **Steam achievements** are unavailable in Macbonk. In-game unlocks still carry over with Megabonk’s save files.
+- **Steam Cloud uploads** with changed progress still need broader testing. A live import and the pre- and post-game checks were verified with a Steam account.
 
 ## Troubleshooting
 

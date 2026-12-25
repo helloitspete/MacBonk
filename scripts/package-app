@@ -61,6 +61,19 @@ xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
   -module-cache-path "$stage/ModuleCache" "$root/app/MacBonk.swift" -o "$contents/MacOS/MacBonk"
 install -m 755 "$root/macbonk" "$contents/Resources/macbonk"
 install -m 755 "$root/app/session" "$contents/Resources/session"
+dotnet publish "$root/app/SteamCloud/MacbonkCloud.csproj" --configuration Release \
+  --runtime osx-arm64 --self-contained true -p:PublishSingleFile=true \
+  -p:EnableCompressionInSingleFile=true --output "$stage/cloud"
+install -m 755 "$stage/cloud/MacbonkCloud" "$contents/Resources/MacbonkCloud"
+install -m 644 "$stage/cloud/SteamKit2.dll" "$contents/Resources/SteamKit2.dll"
+install -m 644 "$stage/cloud/SteamKit2-LICENSE.txt" "$contents/Resources/SteamKit2-LICENSE.txt"
+cat > "$contents/Resources/MacbonkCloud-SOURCE.txt" <<'NOTICE'
+Macbonk Cloud helper: https://github.com/helloitspete/MacBonk/tree/v0.2.2/app/SteamCloud
+SteamKit2 3.5.0 source: https://github.com/SteamRE/SteamKit/tree/3.5.0
+SteamKit2 is published as a separate assembly next to the helper.
+QRCoder 1.6.0 source and MIT license: https://github.com/Shane32/QRCoder/tree/v1.6.0
+.NET runtime source and notices: https://github.com/dotnet/runtime
+NOTICE
 
 depot_archive="$stage/DepotDownloader.zip"
 if [[ -n ${MACBONK_DEPOT_ARCHIVE:-} ]]; then
@@ -84,8 +97,10 @@ https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0
 https://github.com/SteamRE/DepotDownloader/archive/refs/tags/DepotDownloader_3.4.0.tar.gz
 NOTICE
 if [[ -n $identity ]]; then
-  codesign --force --sign "$identity" --options runtime --timestamp \
-    --entitlements "$root/app/DepotDownloader.entitlements" "$contents/Resources/DepotDownloader"
+  for helper in DepotDownloader MacbonkCloud; do
+    codesign --force --sign "$identity" --options runtime --timestamp \
+      --entitlements "$root/app/DepotDownloader.entitlements" "$contents/Resources/$helper"
+  done
 fi
 iconset="$stage/MacBonk.iconset"
 mkdir -p "$iconset"

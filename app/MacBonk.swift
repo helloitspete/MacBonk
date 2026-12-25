@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Security
 import SwiftUI
 
 private enum DisplayPreset: String, CaseIterable, Identifiable {
@@ -41,6 +42,58 @@ struct SteamQRMatrix {
     }
 }
 
+private struct SteamCloudAccount: Codable {
+    let Username: String
+    let Token: String
+    var Snapshot: String?
+    var LastSync: Date?
+    var LocalSnapshot: String?
+    var RemoteSnapshot: String?
+}
+
+private struct SteamCloudConflict: Decodable {
+    let Local: Double
+    let Remote: Double?
+    let LocalSnapshot: String?
+    let RemoteSnapshot: String?
+}
+
+private enum SteamCloudKeychain {
+    private static var key: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "io.github.helloitspete.MacBonk.SteamCloud",
+            kSecAttrAccount as String: "Steam Cloud"
+        ]
+    }
+
+    static func load() -> SteamCloudAccount? {
+        var query = key
+        query[kSecReturnData as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let data = result as? Data else { return nil }
+        return try? JSONDecoder().decode(SteamCloudAccount.self, from: data)
+    }
+
+    static func save(_ account: SteamCloudAccount) -> Bool {
+        guard let data = try? JSONEncoder().encode(account) else { return false }
+        let values = [kSecValueData as String: data]
+        let result = SecItemUpdate(key as CFDictionary, values as CFDictionary)
+        if result != errSecItemNotFound { return result == errSecSuccess }
+        var entry = key
+        entry[kSecValueData as String] = data
+        entry[kSecAttrLabel as String] = "Macbonk Steam Cloud sign-in"
+        return SecItemAdd(entry as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func remove() -> Bool {
+        let result = SecItemDelete(key as CFDictionary)
+        return result == errSecSuccess || result == errSecItemNotFound
+    }
+}
+
 @MainActor
 private final class GameSession: ObservableObject {
     @Published private(set) var runtime: URL?
@@ -50,6 +103,10 @@ private final class GameSession: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var qrRows: [[Bool]] = []
     @Published private(set) var downloadProgress: Double?
+    @Published private(set) var cloudAuthorized = false
+    @Published private var cloudAccount = SteamCloudKeychain.load()
+    @Published private(set) var conflict: SteamCloudConflict?
+    @Published private(set) var canPlayOffline = false
 
     private let files = FileManager.default
     private var process: Process?
@@ -58,6 +115,14 @@ private final class GameSession: ObservableObject {
     private var pendingQR: SteamQRMatrix?
     private var accessDenied = false
     private var cancelling = false
+    private var cloudResult: String?
+    private var signedInAccount: SteamCloudAccount?
+    private var readSnapshot: String?
+    private var queuedPlay: (display: DisplayPreset, hud: Bool)?
+    private var syncAfterPlay = false
+
+    var steamUsername: String? { cloudAccount?.Username }
+    var lastSync: Date? { cloudAccount?.LastSync }
 
     private var support: URL {
         files.homeDirectoryForCurrentUser.appending(path: "Library/Application Support/MacBonk")
@@ -65,6 +130,10 @@ private final class GameSession: ObservableObject {
 
     private var cachedRuntime: URL { support.appending(path: "Runtime-17.0/MetalSharp-Wine.app") }
     private var downloadedGame: URL { support.appending(path: "GameFiles/Megabonk") }
+    private var gamePrefix: URL { support.appending(path: "GamePrefix") }
+    private var cloudSaves: URL {
+        gamePrefix.appending(path: "drive_c/users/\(NSUserName())/AppData/LocalLow/Ved/Megabonk/Saves/CloudDir")
+    }
 
     func discover() {
         let candidates = [
@@ -113,16 +182,66 @@ private final class GameSession: ObservableObject {
         start("download", arguments: [downloadedGame.path])
     }
 
+    func signIn() {
+        start("cloud-login", arguments: [cloudSaves.path])
+    }
+
+    func signOut() {
+        guard process == nil else { return }
+        guard SteamCloudKeychain.remove() else {
+            message = "Macbonk couldn’t remove the sign-in from Keychain."
+            return
+        }
+        cloudAccount = nil
+        conflict = nil
+        queuedPlay = nil
+        canPlayOffline = false
+        message = "Signed out of Steam Cloud on this Mac."
+    }
+
+    func syncProgress() {
+        guard let cloudAccount else { return }
+        conflict = nil
+        start("cloud-sync", arguments: [cloudSaves.path], credentials: cloudAccount)
+    }
+
+    func resolveConflict(useMac: Bool) {
+        guard let conflict, var account = cloudAccount else { return }
+        account.LocalSnapshot = conflict.LocalSnapshot
+        account.RemoteSnapshot = conflict.RemoteSnapshot
+        self.conflict = nil
+        start(useMac ? "cloud-push" : "cloud-pull", arguments: [cloudSaves.path], credentials: account)
+    }
+
     func play(display: DisplayPreset, hud: Bool) {
+        guard process == nil else { return }
+        if cloudAccount != nil {
+            queuedPlay = (display, hud)
+            syncProgress()
+        } else {
+            launchGame(display: display, hud: hud, followedBySync: false)
+        }
+    }
+
+    func playOffline() {
+        guard let queuedPlay else { return }
+        self.queuedPlay = nil
+        conflict = nil
+        launchGame(display: queuedPlay.display, hud: queuedPlay.hud, followedBySync: false)
+    }
+
+    private func launchGame(display: DisplayPreset, hud: Bool, followedBySync: Bool) {
         guard let game else { return }
+        syncAfterPlay = followedBySync
         let wine = runtime ?? cachedRuntime
         start("play", arguments: [
             game.path, wine.path, runtime == nil ? "download" : "reuse",
-            support.appending(path: "GamePrefix").path
+            gamePrefix.path
         ], environment: ["MACBONK_DISPLAY": display.rawValue, "MACBONK_METAL_HUD": hud ? "1" : "0"])
     }
 
-    private func start(_ action: String, arguments: [String], environment: [String: String] = [:]) {
+    private func start(_ action: String, arguments: [String], environment: [String: String] = [:],
+                       credentials: SteamCloudAccount? = nil) {
         guard process == nil, let helper = Bundle.main.url(forResource: "session", withExtension: nil) else {
             return
         }
@@ -131,6 +250,11 @@ private final class GameSession: ObservableObject {
         clearQR()
         accessDenied = false
         cancelling = false
+        cloudAuthorized = false
+        cloudResult = nil
+        signedInAccount = nil
+        readSnapshot = nil
+        canPlayOffline = false
         downloadProgress = nil
         let directory = files.temporaryDirectory.appending(path: "Macbonk-\(UUID().uuidString)")
         do {
@@ -140,10 +264,12 @@ private final class GameSession: ObservableObject {
             worker.executableURL = helper
             worker.arguments = [action, directory.path, String(ProcessInfo.processInfo.processIdentifier)] + arguments
             worker.environment = ProcessInfo.processInfo.environment.merging(environment) { _, override in override }
-            worker.standardInput = FileHandle.nullDevice
+            let input = credentials == nil ? nil : Pipe()
+            if let input { worker.standardInput = input }
+            else { worker.standardInput = FileHandle.nullDevice }
             worker.standardError = FileHandle.nullDevice
             let output = Pipe()
-            worker.standardOutput = action == "download" ? output : FileHandle.nullDevice
+            worker.standardOutput = action != "play" ? output : FileHandle.nullDevice
             worker.terminationHandler = { [weak self] worker in
                 let status = worker.terminationStatus
                 Task { @MainActor in
@@ -156,12 +282,19 @@ private final class GameSession: ObservableObject {
             operation = action
             process = worker
             control = directory
-            if action == "download" {
+            if let input, let credentials {
+                let writer = input.fileHandleForWriting
+                defer { try? writer.close() }
+                if let data = try? JSONEncoder().encode(credentials) {
+                    try? writer.write(contentsOf: data + Data([0x0A]))
+                }
+            }
+            if action != "play" {
                 outputTask = Task { @MainActor [weak self] in
                     // Discard the upstream log. Only QR modules and recognized progress reach the UI.
                     do {
                         for try await line in output.fileHandleForReading.bytes.lines {
-                            self?.receiveDownloadLine(line)
+                            self?.receiveHelperLine(line)
                         }
                     } catch {
                         // The helper exit status handles failed or cancelled downloads.
@@ -175,8 +308,28 @@ private final class GameSession: ObservableObject {
         }
     }
 
-    private func receiveDownloadLine(_ line: String) {
+    private func receiveHelperLine(_ line: String) {
         guard !cancelling else { return }
+        if line.hasPrefix("cloud:account:") {
+            if operation == "cloud-login" {
+                signedInAccount = decodeLine(line, prefix: "cloud:account:", as: SteamCloudAccount.self)
+            }
+            return
+        }
+        if operation?.hasPrefix("cloud-") == true, line.hasPrefix("cloud:conflict-detail:") {
+            conflict = decodeLine(line, prefix: "cloud:conflict-detail:", as: SteamCloudConflict.self)
+            return
+        }
+        if operation?.hasPrefix("cloud-") == true, line.hasPrefix("cloud:snapshot:") {
+            readSnapshot = decodeLine(line, prefix: "cloud:snapshot:", as: String.self)
+            return
+        }
+        if operation?.hasPrefix("cloud-") == true, line.hasPrefix("cloud:") {
+            clearQR()
+            if line == "cloud:authorized" { cloudAuthorized = true }
+            else { cloudResult = line }
+            return
+        }
         if line == "Use the Steam Mobile App to sign in with this QR code:" {
             clearQR()
             pendingQR = SteamQRMatrix()
@@ -204,6 +357,11 @@ private final class GameSession: ObservableObject {
         }
     }
 
+    private func decodeLine<Value: Decodable>(_ line: String, prefix: String, as: Value.Type) -> Value? {
+        guard let data = Data(base64Encoded: String(line.dropFirst(prefix.count))) else { return nil }
+        return try? JSONDecoder().decode(Value.self, from: data)
+    }
+
     private func clearQR() {
         qrRows = []
         pendingQR = nil
@@ -221,12 +379,15 @@ private final class GameSession: ObservableObject {
 
     private func finish(_ action: String, directory: URL, failed: Bool) {
         refresh()
+        let completed = !failed && phase == "finished"
         if phase == "cleanup-failed" {
-            message = "The private download volume couldn’t be ejected. Eject Macbonk Download in Finder."
+            message = "The private volume couldn’t be ejected. Eject Macbonk Steam Session in Finder."
         } else {
             try? files.removeItem(at: directory)
             if phase == "invalid-runtime" {
                 message = "Choose a signed arm64 MetalSharp Wine build with CrossArch and Mullion."
+            } else if action.hasPrefix("cloud-"), phase != "cancelled" {
+                message = cloudMessage()
             } else if accessDenied {
                 message = "This Steam account couldn’t access Megabonk. Buy it on Steam or scan again with an account that owns it."
             } else if failed && phase != "cancelled" {
@@ -242,13 +403,63 @@ private final class GameSession: ObservableObject {
         operation = nil
         outputTask = nil
         if action == "download" || !failed { discover() }
+        if action == "play" {
+            let shouldSync = syncAfterPlay
+            syncAfterPlay = false
+            if completed && shouldSync { syncProgress() }
+        } else if action == "cloud-login", completed, let account = signedInAccount {
+            signedInAccount = nil
+            guard SteamCloudKeychain.save(account) else {
+                message = "Steam sign-in succeeded, but Macbonk couldn’t save it in Keychain."
+                return
+            }
+            cloudAccount = account
+            if game != nil { syncProgress() }
+        } else if action.hasPrefix("cloud-") {
+            if cloudResult == "cloud:sign-in-required" {
+                if SteamCloudKeychain.remove() { cloudAccount = nil }
+            } else if completed, let readSnapshot, var account = cloudAccount {
+                account.Snapshot = readSnapshot
+                account.LastSync = .now
+                if SteamCloudKeychain.save(account) { cloudAccount = account }
+                else { message = "Progress synced. Macbonk couldn’t update the sync record in Keychain." }
+            }
+            if completed, let queuedPlay {
+                self.queuedPlay = nil
+                launchGame(display: queuedPlay.display, hud: queuedPlay.hud, followedBySync: true)
+            } else if queuedPlay != nil {
+                canPlayOffline = true
+            }
+        }
     }
 
     func stop() {
-        guard let control, operation == "download" || phase == "runtime" else { return }
+        guard let control, operation != "play" || phase == "runtime" else { return }
         cancelling = true
         clearQR()
         try? Data().write(to: control.appending(path: "stop"), options: .atomic)
+    }
+
+    private func cloudMessage() -> String {
+        switch cloudResult {
+        case "cloud:signed-in": "Steam sign-in saved on this Mac."
+        case "cloud:sign-in-required": "Your Steam sign-in expired. Sign in again to sync."
+        case "cloud:conflict": "Choose which save to keep before syncing."
+        case "cloud:imported": "Steam Cloud progress imported. Any previous local save is backed up."
+        case "cloud:exported": "Macbonk progress uploaded to Steam Cloud."
+        case "cloud:up-to-date": "The local and Steam Cloud saves already match."
+        case "cloud:no-save": "Steam Cloud didn’t return a complete Megabonk save for this account."
+        case "cloud:no-local-save": "Play Megabonk in Macbonk to create a complete local save."
+        case "cloud:changed": "Steam Cloud changed during the transfer. Check the other device and try again."
+        case "cloud:upload-failed": "The upload did not finish. Check your Steam Cloud save before playing on another device."
+        case "cloud:upload-unverified": "Steam accepted the upload, but Macbonk couldn’t verify the new cloud files."
+        default:
+            if let cloudResult {
+                "Steam Cloud couldn’t complete the transfer. \(cloudResult.dropFirst("cloud:".count))."
+            } else {
+                "Steam Cloud couldn’t complete the transfer. Check your connection and try again."
+            }
+        }
     }
 }
 
@@ -266,6 +477,7 @@ private struct LauncherView: View {
     @StateObject private var session = GameSession()
     @AppStorage("displayPreset") private var display = DisplayPreset.game
     @AppStorage("showMetalHUD") private var showHUD = false
+    @State private var showConflict = false
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -292,11 +504,14 @@ private struct LauncherView: View {
                         ProgressView(value: progress)
                     }
                     HStack {
-                        if session.operation == "download" || session.phase == "runtime" && session.operation != nil {
+                        if let operation = session.operation, operation != "play" || session.phase == "runtime" {
                             Button("Cancel", action: session.stop)
                         } else if session.operation == nil, session.game != nil {
                             Button("Play") { session.play(display: display, hud: showHUD) }
                                 .buttonStyle(.borderedProminent)
+                            if session.canPlayOffline {
+                                Button("Play Offline", action: session.playOffline)
+                            }
                         } else if session.operation == nil {
                             Button("Download Megabonk", action: session.download)
                                 .buttonStyle(.borderedProminent)
@@ -310,6 +525,28 @@ private struct LauncherView: View {
             if !session.message.isEmpty {
                 Text(session.message).font(.callout).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            }
+
+            GroupBox("Steam Cloud") {
+                VStack(alignment: .leading, spacing: 8) {
+                    if let username = session.steamUsername {
+                        Text("Signed in as \(username)")
+                        Text(session.lastSync.map { "Last sync \($0.formatted(date: .abbreviated, time: .shortened))" }
+                            ?? "No completed sync yet")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        HStack {
+                            Button("Sync Progress", action: session.syncProgress)
+                                .disabled(session.game == nil)
+                            Button("Log Out", action: session.signOut)
+                        }
+                    } else {
+                        Button("Sign In with Steam", action: session.signIn)
+                        Text("Remember sign-in in Keychain and sync saves when you play.")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .disabled(session.operation != nil)
             }
 
             GroupBox("MetalSharp Wine") {
@@ -344,9 +581,30 @@ private struct LauncherView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
             session.stop()
         }
+        .onChange(of: session.conflict != nil && session.operation == nil) { _, visible in
+            showConflict = visible
+        }
+        .alert("Choose which Megabonk save to keep", isPresented: $showConflict, presenting: session.conflict) { conflict in
+            Button("Keep Mac Save") { session.resolveConflict(useMac: true) }
+            if conflict.RemoteSnapshot != nil {
+                Button("Keep Steam Cloud Save") { session.resolveConflict(useMac: false) }
+            }
+            Button("Cancel", role: .cancel) { }
+        } message: { conflict in
+            let local = Date(timeIntervalSince1970: conflict.Local).formatted(date: .abbreviated, time: .shortened)
+            let cloud = conflict.Remote.map {
+                Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened)
+            } ?? "Missing"
+            Text("Mac save: \(local)\nSteam Cloud: \(cloud)\nMacbonk backs up the save it replaces.")
+        }
     }
 
     private var status: String {
+        if let operation = session.operation, operation.hasPrefix("cloud-") {
+            if !session.qrRows.isEmpty { return "Scan this QR code with the Steam mobile app and approve sign-in." }
+            if session.cloudAuthorized { return "Checking Megabonk progress…" }
+            return "Connecting to Steam Cloud…"
+        }
         if session.operation == "download" {
             if session.phase == "installing" { return "Installing Megabonk…" }
             if session.downloadProgress != nil { return "Downloading Megabonk…" }
