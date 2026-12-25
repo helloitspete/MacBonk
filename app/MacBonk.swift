@@ -570,6 +570,7 @@ private struct LauncherView: View {
                     Picker("Display", selection: $display) {
                         ForEach(DisplayPreset.allCases) { preset in Text(preset.name).tag(preset) }
                     }
+                    .help("Applies the next time Megabonk starts.")
                     Toggle("Show Metal performance HUD", isOn: $showHUD)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

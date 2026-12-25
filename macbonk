@@ -38,11 +38,12 @@ game_dir=${MACBONK_GAME_DIR:-$support/GameFiles/Megabonk}
    -f $game_dir/Megabonk_Data/boot.config ]] || fail 'Download Megabonk in Macbonk or set MACBONK_GAME_DIR.'
 
 launch_args=(-force-d3d11)
-case ${MACBONK_DISPLAY:-game} in
+display=${MACBONK_DISPLAY:-game}
+case $display in
   game) ;;
   window720) launch_args+=(-screen-fullscreen 0 -screen-width 1280 -screen-height 720) ;;
   window1080) launch_args+=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080) ;;
-  fullscreen) launch_args+=(-screen-fullscreen 1) ;;
+  fullscreen) launch_args+=(-screen-fullscreen 1 -window-mode borderless) ;;
   *) fail 'Unknown display preset.' ;;
 esac
 hud=${MACBONK_METAL_HUD:-0}
@@ -51,6 +52,11 @@ hud=${MACBONK_METAL_HUD:-0}
 mkdir -p "$(dirname "$WINEPREFIX")"
 if [[ ! -f $WINEPREFIX/system.reg ]]; then
   GRAPHICS_BACKEND=dxmt "$wine" wineboot -i
+fi
+
+# Wine needs the full panel bounds to recognize Unity's fullscreen window on a notched display.
+if [[ $display == fullscreen || $display == game ]]; then
+  "$wine" reg add 'HKCU\Software\Wine\Mac Driver' /v UseNotchArea /t REG_SZ /d y /f >/dev/null
 fi
 
 cd "$game_dir"

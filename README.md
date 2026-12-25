@@ -90,7 +90,7 @@ Macbonk keeps the runtime, downloaded game, and gameplay prefix under `~/Library
 
 - **QR code expires.** Wait for the refreshed code or cancel the download and try again.
 - **Steam denies access.** Check that the account approving the QR sign-in owns Megabonk.
-- **Full screen or resolution.** Choose **Game settings** to use Megabonk’s own display configuration.
+- **Full screen or resolution.** Display changes in Macbonk apply on the next launch. Choose **Full screen** to open Megabonk in a macOS fullscreen Space, or **Game settings** to let Megabonk choose the mode. The game controls which window buttons are available.
 - **Checking CrossArch.** MetalSharp can fall back to FEX if CrossArch fails to load. Confirm the active translator before comparing performance. [MetalSharp Wine release notes](https://github.com/metalsharp/MetalSharp-Wine/releases)
 
 Macbonk is an unofficial launcher. Megabonk and MetalSharp Wine are supplied separately by their respective publishers.
