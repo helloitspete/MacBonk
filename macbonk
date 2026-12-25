@@ -28,6 +28,7 @@ fi
 [[ $wine_app == /* ]] || fail 'MACBONK_WINE_APP must be an absolute path.'
 wine="$wine_app/Contents/MacOS/wine"
 [[ -x $wine ]] || fail 'Install the arm64 MetalSharp Wine app or set MACBONK_WINE_APP.'
+[[ $(/usr/bin/file -b "$wine") == *arm64* ]] || fail 'Choose the arm64 MetalSharp Wine release.'
 
 export WINEPREFIX="${MACBONK_PREFIX:-$HOME/Library/Application Support/MacBonk/prefix}"
 [[ $WINEPREFIX == /* ]] || fail 'MACBONK_PREFIX must be an absolute path.'

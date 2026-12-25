@@ -1,4 +1,5 @@
 /source/
 /.crossarch/
+/dist/
 .DS_Store
 *.log

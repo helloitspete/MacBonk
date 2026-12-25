@@ -10,22 +10,36 @@ Run the Windows Steam edition of [Megabonk](https://store.steampowered.com/app/3
 
 ## Set up and launch
 
-1. Clone this repository or download it from GitHub. In Terminal, change to the `MacBonk` directory.
-2. Set up Windows Steam in MacBonk’s separate Wine prefix. Keep the Steam installer’s default install location.
+1. Download the arm64 ZIP from [GitHub Releases](https://github.com/helloitspete/MacBonk/releases/latest), unzip it, and open `MacBonk.app`. If you put MetalSharp Wine elsewhere, use **Choose App…** and select it.
+2. Click **Install Steam**. Keep the Windows Steam installer’s default location. If you already use a Wine prefix with Windows Steam and Megabonk in its default library, choose **Wine Prefix → Choose Existing…** and select that prefix.
+3. Click **Open Steam**, sign in, and install **Megabonk** in Steam’s default library. For an existing installation, use **Properties → Installed Files → Verify integrity of game files** in Steam.
+4. Return to MacBonk and click **Play**. Use **Refresh** if Steam finished the download while MacBonk was open.
 
-   ```sh
-   ./macbonk install-steam
-   ./macbonk steam
-   ```
+The app uses Mullion and CrossArch with your in-game graphics settings. It disables the Metal HUD and per-frame logging. The app ZIP contains the MacBonk launcher. MetalSharp Wine and Steam supply the runtime and game files separately.
 
-3. Sign in to Steam, install **Megabonk** in the default library, and let Steam finish any updates. If you already have an installation in this prefix, use **Properties → Installed Files → Verify integrity of game files**.
-4. Launch Megabonk.
+The first release is ad-hoc signed and has no Apple notarization. macOS may block the downloaded app. You can [build it locally](#build-the-app) with Xcode or use the Terminal launcher below. [Apple’s guide to app security](https://support.apple.com/en-us/102445)
 
-   ```sh
-   ./macbonk play
-   ```
+### Terminal launcher
 
-MacBonk uses Mullion and CrossArch with your in-game graphics settings. The launcher disables the Metal HUD and per-frame logging for ordinary play. You can choose full screen in Megabonk’s display settings. Existing MacBonk-managed launch settings switch to Mullion the next time you run `./macbonk play`.
+From the repository directory, run these commands. Install Megabonk in Windows Steam before running `play`.
+
+```sh
+./macbonk install-steam
+./macbonk steam
+./macbonk play
+```
+
+### Build the app
+
+On an Apple silicon Mac with Xcode and a macOS 27 SDK:
+
+```sh
+./scripts/package-app 0.1.0
+ditto -x -k dist/MacBonk-v0.1.0-arm64.zip dist
+open dist/MacBonk.app
+```
+
+The build writes the app ZIP and SHA-256 checksum to `dist/`.
 
 ## Warmed benchmark
 

@@ -1,0 +1,52 @@
+#!/bin/bash
+set -euo pipefail
+
+version=${1:-}
+if [[ $# -ne 1 || ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  printf '%s\n' 'Usage: ./scripts/package-app MAJOR.MINOR.PATCH' >&2
+  exit 2
+fi
+
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+out="$root/dist"
+mkdir -p "$out"
+stage=$(mktemp -d "$out/.package.XXXXXXXX")
+trap 'rm -rf "$stage"' EXIT
+app="$stage/MacBonk.app"
+contents="$app/Contents"
+mkdir -p "$contents/MacOS" "$contents/Resources"
+
+cat > "$contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key><string>MacBonk</string>
+  <key>CFBundleExecutable</key><string>MacBonk</string>
+  <key>CFBundleIdentifier</key><string>io.github.helloitspete.MacBonk</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleName</key><string>MacBonk</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>$version</string>
+  <key>CFBundleVersion</key><string>$version</string>
+  <key>LSMinimumSystemVersion</key><string>27.0</string>
+</dict>
+</plist>
+PLIST
+
+xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
+  -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
+  -module-cache-path "$stage/ModuleCache" "$root/app/MacBonk.swift" -o "$contents/MacOS/MacBonk"
+install -m 755 "$root/macbonk" "$contents/Resources/macbonk"
+plutil -lint "$contents/Info.plist"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+
+archive="MacBonk-v$version-arm64.zip"
+ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$archive"
+(
+  cd "$stage"
+  shasum -a 256 "$archive" > "$archive.sha256"
+)
+mv -f "$stage/$archive" "$stage/$archive.sha256" "$out/"
+printf '%s\n' "$out/$archive" "$out/$archive.sha256"
