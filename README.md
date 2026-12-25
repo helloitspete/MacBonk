@@ -1,51 +1,48 @@
 # MacBonk
 
-Run the Windows Steam edition of [Megabonk](https://store.steampowered.com/app/3405340/Megabonk/) on Apple silicon using CrossArch and MetalSharp Wine. The launcher configures Steam and your local installation. CrossArch translates the shipped game code as it runs, so setup has no game compilation step.
+Run the Windows edition of [Megabonk](https://store.steampowered.com/app/3405340/Megabonk/) on Apple silicon using CrossArch and Mullion. Macbonk uses DepotDownloader to fetch the game from Steam, then launches it directly through MetalSharp Wine.
 
 ## Requirements
 
 - Apple silicon and macOS 27 or later.
-- Online setup and a Steam account with access to the Windows edition of Megabonk.
+- An internet connection for setup, a Steam account that owns Megabonk, and the Steam mobile app to scan the sign-in code.
 
 ## Set up and launch
 
-Download [MacBonk v0.2.0](https://github.com/helloitspete/MacBonk/releases/tag/v0.2.0), extract the ZIP, and open `MacBonk.app`. It locates MetalSharp Wine 17.0 or downloads and verifies the pinned arm64 release automatically. It also downloads Valve's Windows Steam installer and sets it up privately.
+Download `Macbonk.zip`, extract it into a folder without an existing Macbonk app, and open `Macbonk.app`. If an older copy is already in the destination folder, macOS may append a number to the extracted app name. [Macbonk v0.2.1](https://github.com/helloitspete/MacBonk/releases/tag/v0.2.1)
 
 > [!IMPORTANT]
-> **First launch on macOS.** The v0.2.0 release is ad-hoc signed and unnotarized, so macOS may block it the first time. If you downloaded MacBonk from the GitHub release above and see this warning:
+> **First launch on macOS.** The v0.2.1 app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
 >
-> 1. Double-click `MacBonk.app` once and dismiss the warning.
+> 1. Double-click the app and dismiss the warning.
 > 2. Open **System Settings → Privacy & Security** and scroll down to **Security**.
-> 3. Next to the message about MacBonk, click **Open Anyway** and confirm. macOS may ask you to authenticate.
->
-> You can also [build the app locally](#build-the-app). [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
+> 3. Next to the message about Macbonk, click **Open Anyway** and confirm. [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
 
-1. Sign in inside the Steam window. Steam handles the request to install Megabonk. Click **Install** if the request needs to be reopened.
-2. If Steam requires a purchase, use **Steam Store**, then click **Refresh Library** to reopen the game's Steam library page and refresh installation status. Steam makes the access decision.
-3. Choose a display setting and click **Play**. MacBonk requests CrossArch and uses Mullion. Leave **Display** on **Game settings** to use the game's own settings. The optional Metal HUD displays performance without enabling per-frame logging.
-4. Quit the game before ending the Steam session so Steam has time to sync any cloud saves.
+1. Click **Download Megabonk**, scan the QR code with the Steam mobile app, and approve the sign-in. Steam checks access to the Windows game files. If Steam denies access, use **Steam Store** to buy Megabonk or try again with the account that owns it.
+2. If you already have an arm64 MetalSharp Wine app, Macbonk checks standard locations and offers **Locate…** for other folders. With an existing runtime, the first **Play** skips the Wine download.
+3. Choose a display setting and click **Play**. With **Game settings**, use Megabonk’s own display settings. The optional Metal HUD shows rendering performance.
 
-### Steam privacy
+### Privacy and saves
 
-MacBonk leaves authentication to Valve's client. It does not read login fields, Steam IDs, passwords, or tokens. The Windows prefix and Steam client live on an encrypted temporary volume whose key is generated per session. MacBonk detaches the volume when the session ends or the app exits, and removes the encrypted image. Sign in again to start a new session. Steam may keep activity and cloud data on its servers.
+DepotDownloader runs without the remember-password flag. Macbonk puts its working directory, login state, and temporary files on a disposable encrypted volume. The QR code is displayed from memory. When the download finishes or is cancelled, Macbonk closes the process and removes the encrypted image. Each new download asks for a new QR sign-in. Valve manages the approval in its Steam mobile app.
 
-The cached runtime, installed game files, pending game downloads, and MacBonk graphics preferences remain. Local game saves in the disposable prefix end with the session, so use Steam Cloud for progress you want to keep.
+Macbonk keeps the game files, Wine runtime, graphics preferences, and a separate Wine prefix for gameplay. The direct launch uses local saves. Steam Cloud sync, achievements, and the Steam overlay require a Steam client session.
 
 ### Download size
 
-The launcher ZIP is small. The first automatic Wine download is about 1.63 GB, and the installed runtime uses about 3.6 GiB. Steam and Megabonk are downloaded separately. MetalSharp's official arm64 app includes extra compatibility components, including a Linux engine. FEX is a CPU translator used within compatibility runtimes, and still needs Wine to run Windows Steam. [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine) · [FEX](https://fex-emu.com/)
+The app ZIP includes the approximately 32 MB Apple silicon build of DepotDownloader. The Windows game download is about 171 MiB. If Macbonk needs to fetch MetalSharp Wine on first play, that download is about 1.63 GB and uses about 3.6 GiB installed. [DepotDownloader 3.4.0 source and license](https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0) · [Megabonk Windows depot](https://steamdb.info/depot/3405342/) · [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine)
 
 ### Build the app
 
 On Apple silicon with Xcode and a macOS 27 SDK:
 
 ```sh
-./scripts/package-app 0.2.0
-ditto -x -k dist/MacBonk-v0.2.0-arm64.zip dist
-open dist/MacBonk.app
+./scripts/package-app 0.2.1
+ditto -x -k dist/Macbonk.zip dist
+open dist/Macbonk.app
 ```
 
-The build writes the app ZIP and SHA-256 checksum to `dist/`. The local build is ad-hoc signed. To package with a local copy of the original signed arm64 runtime, set `MACBONK_BUNDLE_WINE_APP` to its app path. The resulting `-bundled.zip` includes Wine and skips the first-run Wine download.
+The build writes `Macbonk.zip` and its SHA-256 checksum to `dist/`. The version appears in the app’s metadata. The local build is ad-hoc signed. To package with a local copy of the original signed arm64 runtime, set `MACBONK_BUNDLE_WINE_APP` to its app path. The resulting `Macbonk-bundled.zip` includes Wine and skips the first-run Wine download.
 
 ### Sign and notarize a release
 
@@ -54,7 +51,7 @@ Import an Apple **Developer ID Application** certificate and its matching privat
 ```sh
 MACBONK_SIGN_IDENTITY='Developer ID Application: Your Name (TEAMID)' \
 MACBONK_NOTARY_PROFILE='MacBonk' \
-./scripts/package-app 0.2.0
+./scripts/package-app 0.2.1
 ```
 
 The script signs with hardened runtime and a secure timestamp, submits the app to Apple, and staples the accepted ticket. It verifies the extracted release ZIP before writing the distribution files.
@@ -75,13 +72,13 @@ At the original graphics settings, warmed Mullion averaged 120.0 FPS with zero f
 
 ## Where the files live
 
-MacBonk caches the runtime and Steam-managed game data under `~/Library/Application Support/MacBonk`. Temporary Steam sessions use their own encrypted volume. The app leaves existing Steam installations and legacy MacBonk prefixes in place.
+Macbonk keeps the runtime, downloaded game, and gameplay prefix under `~/Library/Application Support/MacBonk`. The normal download goes to `GameFiles/Megabonk`. The launcher also recognizes complete game files previously installed under `GameFiles/common/Megabonk`.
 
 ## Troubleshooting
 
-- **Game missing.** Click **Open Steam** and check its Windows library. If the client already has the game files from another MacBonk session, click **Install** to let Steam discover and verify them.
-- **Setup fails.** Check your connection and disk space, then click **Start Steam Session**. The download can be reused after Wine is installed.
-- **Full screen or resolution.** Choose **Game settings** if you want Megabonk's own video configuration to control the display.
-- **Checking CrossArch.** The runtime can fall back to FEX if CrossArch fails to load. Confirm the active translator in the runtime diagnostics before comparing performance. [MetalSharp Wine release notes](https://github.com/metalsharp/MetalSharp-Wine/releases)
+- **QR code expires.** Wait for the refreshed code or cancel the download and try again.
+- **Steam denies access.** Check that the account approving the QR sign-in owns Megabonk.
+- **Full screen or resolution.** Choose **Game settings** to use Megabonk’s own display configuration.
+- **Checking CrossArch.** MetalSharp can fall back to FEX if CrossArch fails to load. Confirm the active translator before comparing performance. [MetalSharp Wine release notes](https://github.com/metalsharp/MetalSharp-Wine/releases)
 
-MacBonk is an unofficial launcher. It contains only launcher code and documentation. Megabonk, Steam, and MetalSharp Wine are supplied separately by their respective publishers.
+Macbonk is an unofficial launcher. Megabonk and MetalSharp Wine are supplied separately by their respective publishers.

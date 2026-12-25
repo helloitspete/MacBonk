@@ -33,7 +33,7 @@ out="$root/dist"
 mkdir -p "$out"
 stage=$(mktemp -d "$out/.package.XXXXXXXX")
 trap 'rm -rf "$stage"' EXIT
-app="$stage/MacBonk.app"
+app="$stage/Macbonk.app"
 contents="$app/Contents"
 mkdir -p "$contents/MacOS" "$contents/Resources"
 
@@ -42,12 +42,12 @@ cat > "$contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleDisplayName</key><string>MacBonk</string>
+  <key>CFBundleDisplayName</key><string>Macbonk</string>
   <key>CFBundleExecutable</key><string>MacBonk</string>
   <key>CFBundleIdentifier</key><string>io.github.helloitspete.MacBonk</string>
   <key>CFBundleIconFile</key><string>MacBonk.icns</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>MacBonk</string>
+  <key>CFBundleName</key><string>Macbonk</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$version</string>
   <key>CFBundleVersion</key><string>$version</string>
@@ -60,7 +60,33 @@ xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
   -module-cache-path "$stage/ModuleCache" "$root/app/MacBonk.swift" -o "$contents/MacOS/MacBonk"
 install -m 755 "$root/macbonk" "$contents/Resources/macbonk"
-install -m 755 "$root/app/steam-session" "$contents/Resources/steam-session"
+install -m 755 "$root/app/session" "$contents/Resources/session"
+
+depot_archive="$stage/DepotDownloader.zip"
+if [[ -n ${MACBONK_DEPOT_ARCHIVE:-} ]]; then
+  cp "$MACBONK_DEPOT_ARCHIVE" "$depot_archive"
+else
+  /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+    --retry 2 --connect-timeout 15 --max-time 180 --output "$depot_archive" \
+    https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-macos-arm64.zip
+fi
+digest=$(/usr/bin/shasum -a 256 "$depot_archive")
+[[ ${digest%% *} == 60e80c7c496f3f9a079cd3c62036b35d088c27bc0149baf38f009eb57a52f6a5 ]] ||
+  fail 'The DepotDownloader archive does not match the pinned release.'
+mkdir "$stage/depot"
+/usr/bin/ditto -x -k "$depot_archive" "$stage/depot"
+install -m 755 "$stage/depot/DepotDownloader" "$contents/Resources/DepotDownloader"
+install -m 644 "$stage/depot/LICENSE" "$contents/Resources/DepotDownloader-LICENSE"
+cat > "$contents/Resources/DepotDownloader-SOURCE.txt" <<'NOTICE'
+DepotDownloader 3.4.0 is distributed under the GNU General Public License, version 2.
+Corresponding source and build instructions for the upstream Apple silicon release:
+https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0
+https://github.com/SteamRE/DepotDownloader/archive/refs/tags/DepotDownloader_3.4.0.tar.gz
+NOTICE
+if [[ -n $identity ]]; then
+  codesign --force --sign "$identity" --options runtime --timestamp \
+    --entitlements "$root/app/DepotDownloader.entitlements" "$contents/Resources/DepotDownloader"
+fi
 iconset="$stage/MacBonk.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
@@ -87,7 +113,7 @@ if [[ -n $identity ]]; then
 else
   codesign --force --sign - "$app"
 fi
-codesign --verify --strict "$app"
+codesign --verify --deep --strict "$app"
 
 if [[ -n $profile ]]; then
   submission="$stage/notary-submission.zip"
@@ -104,14 +130,14 @@ if [[ -n $profile ]]; then
   xcrun stapler staple "$app"
 fi
 
-archive="MacBonk-v$version-arm64.zip"
+archive="Macbonk.zip"
 if [[ -n ${MACBONK_BUNDLE_WINE_APP:-} ]]; then
-  archive="MacBonk-v$version-arm64-bundled.zip"
+  archive="Macbonk-bundled.zip"
 fi
 ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/$archive"
 if [[ -n $profile ]]; then
   ditto -x -k "$stage/$archive" "$stage/verify"
-  extracted="$stage/verify/MacBonk.app"
+  extracted="$stage/verify/Macbonk.app"
   codesign --verify --strict "$extracted"
   xcrun stapler validate "$extracted"
   spctl --assess --type execute --verbose=2 "$extracted"

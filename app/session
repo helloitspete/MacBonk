@@ -1,0 +1,156 @@
+#!/bin/bash
+set -euo pipefail
+
+operation=$1
+control=$2
+owner=$3
+location=$4
+image="$control/download.sparseimage"
+mount="$control/private"
+child=
+watchdog=
+stage=
+lock=
+mounted=0
+
+phase() {
+  printf '%s\n' "$1" > "$control/phase.next"
+  mv -f "$control/phase.next" "$control/phase"
+}
+
+cleanup() {
+  local result=$?
+  local eject_failed=0
+  trap - EXIT
+  trap '' TERM INT HUP
+  if [[ -n $child ]]; then
+    kill "$child" 2>/dev/null || true
+    wait "$child" 2>/dev/null || true
+  fi
+  if [[ -n $watchdog ]]; then
+    kill "$watchdog" 2>/dev/null || true
+  fi
+  if (( mounted )); then
+    if ! /usr/bin/hdiutil detach -quiet "$mount" &&
+       ! /usr/bin/hdiutil detach -quiet -force "$mount"; then
+      eject_failed=1
+    fi
+  fi
+  rm -f "$image"
+  if [[ -n $stage ]]; then
+    rm -rf "$stage"
+  fi
+  if [[ -n $lock ]]; then
+    rmdir "$lock" || true
+  fi
+  if (( eject_failed )); then
+    phase cleanup-failed
+    return 1
+  fi
+  if (( result )); then
+    case $(cat "$control/phase") in
+      invalid-runtime|cancelled) ;;
+      *) phase failed ;;
+    esac
+  fi
+}
+
+trap cleanup EXIT
+trap 'phase cancelled; exit 1' TERM INT HUP
+phase preparing
+
+supervisor=$$
+(
+  while kill -0 "$owner" 2>/dev/null && [[ ! -e $control/stop ]]; do
+    sleep 1
+  done
+  kill -TERM "$supervisor" 2>/dev/null || true
+) &
+watchdog=$!
+
+run() {
+  "$@" &
+  child=$!
+  local status=0
+  wait "$child" || status=$?
+  child=
+  return "$status"
+}
+
+case $operation in
+  download)
+    # Keep the working directory, account.config, SteamKit state, and temporary files
+    # on a disposable encrypted volume. Only game files are copied out.
+    mkdir -p "$mount" "$(dirname "$location")"
+    [[ ! -e $location ]]
+    mkdir "$location.installing"
+    lock="$location.installing"
+    key=$(/usr/bin/openssl rand -hex 32)
+    printf '%s\0' "$key" | /usr/bin/hdiutil create -quiet -size 8g -fs APFS -type SPARSE \
+      -volname "Macbonk Download" -encryption AES-256 -stdinpass "$image"
+    printf '%s\0' "$key" | /usr/bin/hdiutil attach -quiet -nobrowse -mountpoint "$mount" -stdinpass "$image"
+    mounted=1
+    unset key
+    export HOME="$mount/home" CFFIXED_USER_HOME="$mount/home" TMPDIR="$mount/tmp/"
+    export XDG_CACHE_HOME="$mount/cache" XDG_CONFIG_HOME="$mount/config" DOTNET_CLI_HOME="$mount/home"
+    export DOTNET_EnableDiagnostics=0 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_BUNDLE_EXTRACT_BASE_DIR="$mount/tmp"
+    mkdir -p "$HOME" "$TMPDIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$mount/game"
+    tool="$(dirname "$0")/DepotDownloader"
+    cd "$HOME"
+    phase connecting
+    run "$tool" -app 3405340 -depot 3405342 -os windows -qr -dir "$mount/game" </dev/null
+    [[ -f $mount/game/Megabonk.exe && -f $mount/game/GameAssembly.dll &&
+       -f $mount/game/Megabonk_Data/boot.config ]]
+    phase installing
+    stage=$(mktemp -d "$(dirname "$location")/.megabonk.XXXXXXXX")
+    shopt -s dotglob nullglob
+    for item in "$mount/game/"*; do
+      case ${item##*/} in
+        .DepotDownloader|account.config) continue ;;
+      esac
+      /usr/bin/ditto "$item" "$stage/${item##*/}"
+    done
+    cd "$control"
+    /usr/bin/hdiutil detach -quiet "$mount"
+    mounted=0
+    rm -f "$image"
+    [[ ! -e $location ]]
+    mv "$stage" "$location"
+    stage=
+    phase downloaded
+    ;;
+  play)
+    runtime=$5
+    if [[ ! -x $runtime/Contents/MacOS/wine && ${6:-download} == download ]]; then
+      mkdir -p "$(dirname "$runtime")"
+      mkdir "$runtime.installing"
+      lock="$runtime.installing"
+      stage=$(mktemp -d "$(dirname "$runtime")/.runtime.XXXXXXXX")
+      archive="$stage/MetalSharp-Wine.zip"
+      phase runtime
+      run /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+        --retry 2 --connect-timeout 15 --max-time 1800 --output "$archive" \
+        https://github.com/metalsharp/MetalSharp-Wine/releases/download/v17.0/MetalSharp-Wine-17.0-arm64.zip
+      digest=$(/usr/bin/shasum -a 256 "$archive")
+      [[ ${digest%% *} == 58cf423adc02731d9ab285d2b47c30d16eb6826c834c2f0e4ba512dba08fe6a9 ]]
+      run /usr/bin/ditto -x -k "$archive" "$stage"
+      /usr/bin/codesign --verify --deep --strict "$stage/MetalSharp-Wine.app"
+      [[ ! -e $runtime ]]
+      mv "$stage/MetalSharp-Wine.app" "$runtime"
+    fi
+    wine="$runtime/Contents/MacOS/wine"
+    if [[ ! -x $wine || $(/usr/bin/file -b "$wine") != *arm64* ||
+          ! -f $runtime/Contents/lib/mullion/aarch64-windows/d3d11.dll ]] ||
+       ! /usr/bin/codesign --verify --deep --strict "$runtime" ||
+       ! /usr/bin/codesign -d --entitlements :- "$runtime" 2>/dev/null |
+           /usr/bin/grep -F 'com.apple.developer.cross-architecture-support' >/dev/null; then
+      phase invalid-runtime
+      exit 1
+    fi
+    export MACBONK_GAME_DIR="$location" MACBONK_WINE_APP="$runtime" MACBONK_PREFIX="$7"
+    phase playing
+    run "$(dirname "$0")/macbonk" play
+    phase finished
+    ;;
+  *) exit 2 ;;
+esac
