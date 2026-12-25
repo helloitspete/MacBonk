@@ -11,7 +11,7 @@ Run the Windows edition of [Megabonk](https://store.steampowered.com/app/3405340
 
 Download [Macbonk.zip](https://github.com/helloitspete/MacBonk/releases/latest/download/Macbonk.zip), extract it, and replace your existing `Macbonk.app` to update.
 
-Macbonk checks GitHub for updates when it opens. Choose **Update and Relaunch** when an update is available and Megabonk and Steam Cloud are idle. You can also select **Check for Updates** in the launcher.
+Macbonk checks GitHub for launcher updates when it opens. **Check for Updates** also checks Steam for a newer Megabonk build when the game is installed. Choose **Update and Relaunch** for a launcher update or **Update Megabonk** to download the latest game files after Steam QR approval. Older installs may need one game update to start tracking the Steam depot version.
 
 > [!IMPORTANT]
 > **First launch on macOS.** The app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
@@ -21,8 +21,8 @@ Macbonk checks GitHub for updates when it opens. Choose **Update and Relaunch** 
 > 3. Next to the message about Macbonk, click **Open Anyway** and confirm. [Apple’s first-launch instructions](https://support.apple.com/en-us/102445)
 
 1. Click **Download Megabonk**, scan the QR code with the Steam mobile app, and approve the sign-in. Steam checks access to the Windows game files. If Steam denies access, use **Steam Store** to buy Megabonk or try again with the account that owns it.
-2. If you already have an arm64 MetalSharp Wine app, Macbonk checks standard locations and offers **Locate…** for other folders. With an existing runtime, the first **Play** skips the Wine download.
-3. Choose a display setting and click **Play**. With **Game settings**, use Megabonk’s own display settings. The optional Metal HUD shows rendering performance.
+2. In **Setup**, use **Locate…** to select an existing arm64 MetalSharp Wine app or **Download MetalSharp Wine** to install it. Macbonk also checks standard locations.
+3. Choose the resolution and display mode, then click **Play Megabonk**. **Game settings** leaves that setting to Megabonk. The optional Metal HUD shows rendering performance.
 
 ### Privacy and saves
 
@@ -34,11 +34,11 @@ Macbonk keeps the game files, Wine runtime, graphics preferences, and a separate
 
 Opt in with **Sign In with Steam** and scan the QR code with the Steam mobile app. Macbonk stores the reusable Steam Cloud session in macOS Keychain and shows the signed-in username and last confirmed sync time in your local time. **Log Out** removes the saved session from this Mac. Game downloads use the separate disposable DepotDownloader sign-in.
 
-Macbonk syncs before play and after a normal game exit. **Sync Progress** checks both copies on demand. If only one copy changed since the last confirmed sync, Macbonk transfers that copy. If both changed or there is no common baseline, it shows both timestamps and asks which to keep. Each transfer backs up the save it replaces beside the `CloudDir` folder. Steam Cloud uploads are checked against the saved server revision before and after transfer. [SteamKit source](https://github.com/SteamRE/SteamKit/tree/3.5.0) · [QRCoder source](https://github.com/Shane32/QRCoder/tree/v1.6.0)
+Macbonk syncs before play and after a normal game exit. **Re-sync** checks both copies on demand. If only one copy changed since the last confirmed sync, Macbonk transfers that copy. If both changed or there is no common baseline, it shows both timestamps and asks which to keep. Each transfer backs up the save it replaces beside the `CloudDir` folder. Steam Cloud uploads are checked against the saved server revision before and after transfer. [SteamKit source](https://github.com/SteamRE/SteamKit/tree/3.5.0) · [QRCoder source](https://github.com/Shane32/QRCoder/tree/v1.6.0)
 
 ### Download size
 
-The app ZIP includes the Apple silicon builds of DepotDownloader and the Steam Cloud helper. The Windows game download is about 171 MiB. If Macbonk needs to fetch MetalSharp Wine on first play, that download is about 1.63 GB and uses about 3.6 GiB installed. [DepotDownloader 3.4.0 source and license](https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0) · [Megabonk Windows depot](https://steamdb.info/depot/3405342/) · [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine)
+The app ZIP includes the Apple silicon builds of DepotDownloader and the Steam Cloud helper. The Windows game download is about 171 MiB. If Macbonk needs to fetch MetalSharp Wine during setup, that download is about 1.63 GB and uses about 3.6 GiB installed. [DepotDownloader 3.4.0 source and license](https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0) · [Megabonk Windows depot](https://steamdb.info/depot/3405342/) · [MetalSharp Wine](https://github.com/metalsharp/MetalSharp-Wine)
 
 ### Build the app
 

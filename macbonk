@@ -41,10 +41,17 @@ launch_args=(-force-d3d11)
 display=${MACBONK_DISPLAY:-game}
 case $display in
   game) ;;
+  windowed) launch_args+=(-screen-fullscreen 0) ;;
   window720) launch_args+=(-screen-fullscreen 0 -screen-width 1280 -screen-height 720) ;;
   window1080) launch_args+=(-screen-fullscreen 0 -screen-width 1920 -screen-height 1080) ;;
   fullscreen) launch_args+=(-screen-fullscreen 1 -window-mode borderless) ;;
   *) fail 'Unknown display preset.' ;;
+esac
+case ${MACBONK_RESOLUTION:-game} in
+  game) ;;
+  720p) launch_args+=(-screen-width 1280 -screen-height 720) ;;
+  1080p) launch_args+=(-screen-width 1920 -screen-height 1080) ;;
+  *) fail 'Unknown resolution.' ;;
 esac
 hud=${MACBONK_METAL_HUD:-0}
 [[ $hud == 0 || $hud == 1 ]] || fail 'Choose 0 or 1 for the Metal HUD.'

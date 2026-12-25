@@ -5,6 +5,13 @@ import Foundation
 struct UpdateInstaller {
     static func main() {
         let args = CommandLine.arguments
+        if args.count == 4, args[1] == "--replace-game" {
+            let installed = URL(fileURLWithPath: args[2], isDirectory: true)
+            let stage = URL(fileURLWithPath: args[3], isDirectory: true)
+            guard installed.lastPathComponent == "Megabonk", stage.lastPathComponent.hasPrefix(".megabonk."),
+                  installed.deletingLastPathComponent() == stage.deletingLastPathComponent() else { exit(1) }
+            exit(exchange(installed, stage) ? 0 : 1)
+        }
         guard args.count == 4, let parentPID = pid_t(args[1]), parentPID > 1 else { return }
         let installed = URL(fileURLWithPath: args[2], isDirectory: true)
         let stage = URL(fileURLWithPath: args[3], isDirectory: true)

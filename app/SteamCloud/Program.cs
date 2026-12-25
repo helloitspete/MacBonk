@@ -11,12 +11,12 @@ const uint appId = 3405340;
 const int sizeLimit = 10_000_000;
 const string legacyOfflineSlot = "76561197960287930";
 string[] saveNames = ["progression.json", "stats.json"];
-if (args.Length != 2 || args[0] is not ("login" or "sync" or "pull" or "push") || !Path.IsPathFullyQualified(args[1]))
+if (args.Length != 2 || args[0] is not ("login" or "sync" or "pull" or "push" or "game-version") || !Path.IsPathFullyQualified(args[1]))
     return 2;
 if (args[0] == "login" && !Console.IsOutputRedirected)
     return 2;
 
-using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(7));
+using var timeout = new CancellationTokenSource(args[0] == "game-version" ? TimeSpan.FromSeconds(20) : TimeSpan.FromMinutes(7));
 var cancellation = timeout.Token;
 var client = new SteamClient();
 var user = client.GetHandler<SteamUser>()!;
@@ -43,6 +43,25 @@ try
     client.Connect();
     await connected.Task.WaitAsync(cancellation);
     var operation = args[0];
+    if (operation == "game-version")
+    {
+        user.LogOnAnonymous();
+        if ((await loggedOn.Task.WaitAsync(cancellation)).Result != EResult.OK) return 1;
+        var apps = client.GetHandler<SteamApps>()!;
+        var info = await apps.PICSGetProductInfo(new SteamApps.PICSRequest(appId), null).ToTask().WaitAsync(cancellation);
+        if (info.Results == null) return 1;
+        foreach (var result in info.Results)
+        {
+            if (result.Apps.TryGetValue(appId, out var app) &&
+                ulong.TryParse(app.KeyValues["depots"]["3405342"]["manifests"]["public"]["gid"].Value, out var manifest) &&
+                manifest > 0)
+            {
+                Console.WriteLine($"game:manifest:{manifest}");
+                return 0;
+            }
+        }
+        return 1;
+    }
     CloudAccount account;
     if (operation == "login")
     {

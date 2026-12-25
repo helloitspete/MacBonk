@@ -92,12 +92,55 @@ private_home() {
   cd "$HOME"
 }
 
+validate_runtime() {
+  local runtime=$1
+  local wine="$runtime/Contents/MacOS/wine"
+  if [[ ! -x $wine || $(/usr/bin/file -b "$wine") != *arm64* ||
+        ! -f $runtime/Contents/lib/mullion/aarch64-windows/d3d11.dll ]] ||
+     ! /usr/bin/codesign --verify --deep --strict "$runtime" ||
+     ! /usr/bin/codesign -d --entitlements :- "$runtime" 2>/dev/null |
+         /usr/bin/grep -F 'com.apple.developer.cross-architecture-support' >/dev/null; then
+    phase invalid-runtime
+    exit 1
+  fi
+}
+
+prepare_runtime() {
+  local runtime=$1
+  if [[ ! -x $runtime/Contents/MacOS/wine && $2 == download ]]; then
+    mkdir -p "$(dirname "$runtime")"
+    mkdir "$runtime.installing"
+    lock="$runtime.installing"
+    stage=$(mktemp -d "$(dirname "$runtime")/.runtime.XXXXXXXX")
+    local archive="$stage/MetalSharp-Wine.zip"
+    ln -s "$archive" "$control/runtime-archive"
+    phase runtime
+    run /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+      --retry 2 --connect-timeout 15 --max-time 1800 --output "$archive" \
+      https://github.com/metalsharp/MetalSharp-Wine/releases/download/v17.0/MetalSharp-Wine-17.0-arm64.zip
+    phase installing-runtime
+    local digest
+    digest=$(/usr/bin/shasum -a 256 "$archive")
+    [[ ${digest%% *} == 58cf423adc02731d9ab285d2b47c30d16eb6826c834c2f0e4ba512dba08fe6a9 ]]
+    run /usr/bin/ditto -x -k "$archive" "$stage"
+    validate_runtime "$stage/MetalSharp-Wine.app"
+    [[ ! -e $runtime ]]
+    mv "$stage/MetalSharp-Wine.app" "$runtime"
+  else
+    validate_runtime "$runtime"
+  fi
+}
+
 case $operation in
-  download)
+  download|update-game)
     # Keep the working directory, account.config, SteamKit state, and temporary files
     # on a disposable encrypted volume. Only game files are copied out.
     mkdir -p "$(dirname "$location")"
-    [[ ! -e $location ]]
+    if [[ $operation == update-game ]]; then
+      [[ -d $location && ! -L $location ]]
+    else
+      [[ ! -e $location ]]
+    fi
     mkdir "$location.installing"
     lock="$location.installing"
     tool="$(dirname "$0")/DepotDownloader"
@@ -116,14 +159,33 @@ case $operation in
       esac
       /usr/bin/ditto "$item" "$stage/${item##*/}"
     done
+    manifests=("$mount/game/.DepotDownloader"/3405342_*.manifest)
+    if (( ${#manifests[@]} == 1 )); then
+      manifest=${manifests[0]##*/3405342_}
+      manifest=${manifest%.manifest}
+      if [[ $manifest =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "$manifest" > "$stage/.macbonk-steam-manifest"
+      fi
+    fi
     cd "$control"
     /usr/bin/hdiutil detach -quiet "$mount"
     mounted=0
     rm -f "$image"
-    [[ ! -e $location ]]
-    mv "$stage" "$location"
-    stage=
+    if [[ $operation == update-game ]]; then
+      [[ -f $stage/.macbonk-steam-manifest ]]
+      "$(dirname "$0")/../MacOS/MacbonkUpdater" --replace-game "$location" "$stage"
+    else
+      [[ ! -e $location ]]
+      mv "$stage" "$location"
+      stage=
+    fi
     phase downloaded
+    ;;
+  game-check)
+    tool="$(dirname "$0")/MacbonkCloud"
+    export HOME="$control" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$control"
+    run "$tool" game-version "$location"
+    phase finished
     ;;
   cloud-login|cloud-sync|cloud-pull|cloud-push)
     tool="$(dirname "$0")/MacbonkCloud"
@@ -133,34 +195,13 @@ case $operation in
     cd "$control"
     phase finished
     ;;
+  install-runtime)
+    prepare_runtime "$location" download
+    phase finished
+    ;;
   play)
     runtime=$5
-    if [[ ! -x $runtime/Contents/MacOS/wine && ${6:-download} == download ]]; then
-      mkdir -p "$(dirname "$runtime")"
-      mkdir "$runtime.installing"
-      lock="$runtime.installing"
-      stage=$(mktemp -d "$(dirname "$runtime")/.runtime.XXXXXXXX")
-      archive="$stage/MetalSharp-Wine.zip"
-      phase runtime
-      run /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-        --retry 2 --connect-timeout 15 --max-time 1800 --output "$archive" \
-        https://github.com/metalsharp/MetalSharp-Wine/releases/download/v17.0/MetalSharp-Wine-17.0-arm64.zip
-      digest=$(/usr/bin/shasum -a 256 "$archive")
-      [[ ${digest%% *} == 58cf423adc02731d9ab285d2b47c30d16eb6826c834c2f0e4ba512dba08fe6a9 ]]
-      run /usr/bin/ditto -x -k "$archive" "$stage"
-      /usr/bin/codesign --verify --deep --strict "$stage/MetalSharp-Wine.app"
-      [[ ! -e $runtime ]]
-      mv "$stage/MetalSharp-Wine.app" "$runtime"
-    fi
-    wine="$runtime/Contents/MacOS/wine"
-    if [[ ! -x $wine || $(/usr/bin/file -b "$wine") != *arm64* ||
-          ! -f $runtime/Contents/lib/mullion/aarch64-windows/d3d11.dll ]] ||
-       ! /usr/bin/codesign --verify --deep --strict "$runtime" ||
-       ! /usr/bin/codesign -d --entitlements :- "$runtime" 2>/dev/null |
-           /usr/bin/grep -F 'com.apple.developer.cross-architecture-support' >/dev/null; then
-      phase invalid-runtime
-      exit 1
-    fi
+    prepare_runtime "$runtime" "${6:-download}"
     export MACBONK_GAME_DIR="$location" MACBONK_WINE_APP="$runtime" MACBONK_PREFIX="$7"
     phase playing
     run "$(dirname "$0")/macbonk" play
