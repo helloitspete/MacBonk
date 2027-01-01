@@ -64,6 +64,7 @@ xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
   -module-cache-path "$stage/ModuleCache" "$root/app/UpdateInstaller.swift" -o "$contents/MacOS/MacbonkUpdater"
+x86_64-w64-mingw32-gcc -Os -s -Wall -Wextra "$root/app/DisplayMode.c" -o "$contents/Resources/DisplayMode.exe"
 install -m 755 "$root/macbonk" "$contents/Resources/macbonk"
 install -m 755 "$root/app/session" "$contents/Resources/session"
 dotnet publish "$root/app/SteamCloud/MacbonkCloud.csproj" --configuration Release \
@@ -73,7 +74,7 @@ install -m 755 "$stage/cloud/MacbonkCloud" "$contents/Resources/MacbonkCloud"
 install -m 644 "$stage/cloud/SteamKit2.dll" "$contents/Resources/SteamKit2.dll"
 install -m 644 "$stage/cloud/SteamKit2-LICENSE.txt" "$contents/Resources/SteamKit2-LICENSE.txt"
 cat > "$contents/Resources/MacbonkCloud-SOURCE.txt" <<'NOTICE'
-Macbonk Cloud helper: https://github.com/helloitspete/MacBonk/tree/v0.2.2/app/SteamCloud
+Macbonk Cloud helper: https://github.com/helloitspete/MacBonk/tree/v0.2.6/app/SteamCloud
 SteamKit2 3.5.0 source: https://github.com/SteamRE/SteamKit/tree/3.5.0
 SteamKit2 is published as a separate assembly next to the helper.
 QRCoder 1.6.0 source and MIT license: https://github.com/Shane32/QRCoder/tree/v1.6.0

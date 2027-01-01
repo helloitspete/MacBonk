@@ -79,37 +79,110 @@ final class LauncherDiagnostics: ObservableObject {
     }
 
     enum Problem: String, CaseIterable {
-        case helperStart = "Could not start the helper"
-        case helperFailed = "The helper did not complete the operation"
-        case stalled = "No progress for an extended period"
-        case privateCleanup = "Could not clean up the private Steam session"
-        case steamAuthentication = "Steam authentication failed"
-        case steamExpired = "Steam rejected the saved sign-in"
-        case signInResultMissing = "Steam sign-in completed without a usable session result"
-        case signInHelperShutdown = "Steam authorized sign-in, but the helper exited before finishing"
-        case steamConnection = "Connection to Steam interrupted"
-        case licenseDenied = "Steam did not grant access to Megabonk"
-        case keychain = "Could not update Keychain"
-        case cloudUnavailable = "Steam Cloud was unavailable"
-        case localSaveInvalid = "The local save was incomplete or could not be read"
-        case remoteSaveInvalid = "The Steam Cloud save was incomplete or unsupported"
-        case cloudChanged = "The Steam Cloud save changed during transfer"
-        case saveIntegrity = "The downloaded save failed integrity checks"
-        case uploadFailed = "The Steam Cloud upload failed"
-        case uploadUnverified = "Could not verify the Steam Cloud upload"
-        case steamRelease = "Could not determine the Steam depot version"
-        case githubRelease = "Could not verify the GitHub release information"
-        case githubConnection = "The GitHub request could not be completed"
-        case updateArchive = "The Macbonk update archive failed download or verification"
-        case updateLocation = "Could not stage the Macbonk update"
-        case updateBundle = "The downloaded Macbonk app failed verification"
-        case updateRelaunch = "Macbonk fell back to the previous version"
-        case runtimeInvalid = "MetalSharp Wine was missing or failed validation"
-        case gameProcess = "Megabonk did not exit successfully"
+        case helperStart = "HELPER_START"
+        case helperFailed = "HELPER_EXIT"
+        case stalled = "NO_PROGRESS"
+        case privateCleanup = "STEAM_PRIVATE_CLEANUP"
+        case steamAuthentication = "STEAM_AUTH"
+        case steamExpired = "STEAM_SESSION_REJECTED"
+        case signInResultMissing = "STEAM_SESSION_MISSING"
+        case signInHelperShutdown = "STEAM_SIGN_IN_SHUTDOWN"
+        case steamConnection = "STEAM_CONNECTION"
+        case licenseDenied = "STEAM_LICENSE"
+        case keychain = "KEYCHAIN_WRITE"
+        case cloudUnavailable = "CLOUD_UNAVAILABLE"
+        case localSaveInvalid = "CLOUD_LOCAL_SAVE"
+        case remoteSaveInvalid = "CLOUD_REMOTE_SAVE"
+        case cloudChanged = "CLOUD_CHANGED"
+        case saveIntegrity = "CLOUD_INTEGRITY"
+        case uploadFailed = "CLOUD_UPLOAD"
+        case uploadUnverified = "CLOUD_UPLOAD_VERIFY"
+        case steamRelease = "STEAM_DEPOT_LOOKUP"
+        case githubRelease = "GITHUB_RELEASE_METADATA"
+        case githubConnection = "GITHUB_CONNECTION"
+        case updateArchive = "APP_UPDATE_INTEGRITY"
+        case updateLocation = "APP_UPDATE_STAGE"
+        case updateBundle = "APP_UPDATE_BUNDLE"
+        case updateRelaunch = "APP_UPDATE_ROLLBACK"
+        case runtimeInvalid = "WINE_VALIDATION"
+        case gameProcess = "GAME_EXIT"
+        case privateSetup = "STEAM_PRIVATE_SETUP"
+        case steamTimeout = "STEAM_TIMEOUT"
+        case gameFilesMissing = "GAME_FILES_INCOMPLETE"
+        case gameInstallBusy = "GAME_INSTALL_LOCK"
+        case interruptedInstall = "INSTALL_INTERRUPTED"
+        case gameManifestChanged = "GAME_MANIFEST_CHANGED"
+        case gameInstallWrite = "GAME_INSTALL_WRITE"
+        case runtimeInstall = "WINE_INSTALL"
+        case gameManifestMissing = "GAME_MANIFEST_MISSING"
+        case gameReplaceFailed = "GAME_UPDATE_REPLACE"
+        case updateDownloadFailed = "APP_UPDATE_DOWNLOAD"
+        case runtimeMissingExecutable = "WINE_EXECUTABLE"
+        case runtimeArchitecture = "WINE_ARCHITECTURE"
+        case runtimeMullion = "WINE_MULLION"
+        case runtimeSignature = "WINE_SIGNATURE"
+        case runtimeCrossArch = "WINE_CROSSARCH"
+        case runtimeDownloadFailed = "WINE_DOWNLOAD"
+        case runtimeArchive = "WINE_ARCHIVE_INTEGRITY"
+        case runtimeExtraction = "WINE_ARCHIVE_EXTRACT"
+
+        var explanation: String {
+            switch self {
+            case .helperStart: "Could not start the helper"
+            case .helperFailed: "The helper did not complete the operation"
+            case .stalled: "No progress for an extended period"
+            case .privateCleanup: "Could not clean up the private Steam session"
+            case .steamAuthentication: "Steam authentication failed"
+            case .steamExpired: "Steam rejected the saved sign-in"
+            case .signInResultMissing: "Steam sign-in completed without a usable session result"
+            case .signInHelperShutdown: "Steam authorized sign-in, but the helper exited before finishing"
+            case .steamConnection: "Could not reach Steam or the connection was interrupted"
+            case .licenseDenied: "Steam did not grant access to Megabonk"
+            case .keychain: "Could not update Keychain"
+            case .cloudUnavailable: "Steam Cloud was unavailable"
+            case .localSaveInvalid: "The local save was incomplete or could not be read"
+            case .remoteSaveInvalid: "The Steam Cloud save was incomplete or unsupported"
+            case .cloudChanged: "The Steam Cloud save changed during transfer"
+            case .saveIntegrity: "The downloaded save failed integrity checks"
+            case .uploadFailed: "The Steam Cloud upload failed"
+            case .uploadUnverified: "Could not verify the Steam Cloud upload"
+            case .steamRelease: "Could not determine the Steam depot version"
+            case .githubRelease: "Could not verify the GitHub release information"
+            case .githubConnection: "The GitHub request could not be completed"
+            case .updateArchive: "The Macbonk update archive failed download or verification"
+            case .updateLocation: "Could not stage the Macbonk update"
+            case .updateBundle: "The downloaded Macbonk app failed verification"
+            case .updateRelaunch: "Macbonk fell back to the previous version"
+            case .runtimeInvalid: "MetalSharp Wine was missing or failed validation"
+            case .gameProcess: "Megabonk did not exit successfully"
+            case .privateSetup: "Could not create or open the private Steam session"
+            case .steamTimeout: "The Steam operation timed out or was interrupted"
+            case .gameFilesMissing: "The Steam download did not include all required game files"
+            case .gameInstallBusy: "Could not reserve the game installation location"
+            case .interruptedInstall: "Found staging files from an interrupted install"
+            case .gameManifestChanged: "Steam changed the available build. Check for updates again"
+            case .gameInstallWrite: "Could not write the staged game files"
+            case .runtimeInstall: "Could not reserve or write the runtime location"
+            case .gameManifestMissing: "The downloaded Steam manifest could not be identified"
+            case .gameReplaceFailed: "Could not replace the installed game files"
+            case .updateDownloadFailed: "GitHub did not deliver the Macbonk update archive"
+            case .runtimeMissingExecutable: "The Wine executable is missing or cannot be executed"
+            case .runtimeArchitecture: "The Wine executable is not an arm64 build"
+            case .runtimeMullion: "The Mullion Direct3D library is missing"
+            case .runtimeSignature: "The MetalSharp Wine code signature did not pass verification"
+            case .runtimeCrossArch: "The CrossArch entitlement is missing"
+            case .runtimeDownloadFailed: "The MetalSharp Wine archive could not be downloaded"
+            case .runtimeArchive: "The MetalSharp Wine archive failed its checksum check"
+            case .runtimeExtraction: "The MetalSharp Wine archive could not be extracted"
+            }
+        }
 
         init?(cloudResult: String) {
             switch cloudResult {
             case "cloud:sign-in-required": self = .steamExpired
+            case "cloud:connection": self = .steamConnection
+            case "cloud:timeout": self = .steamTimeout
+            case "cloud:login-failed": self = .steamAuthentication
             case "cloud:incomplete-local": self = .localSaveInvalid
             case "cloud:incomplete-cloud", "cloud:unsupported-file": self = .remoteSaveInvalid
             case "cloud:changed": self = .cloudChanged
@@ -171,10 +244,10 @@ final class LauncherDiagnostics: ObservableObject {
         record(.stalled, for: activity)
     }
 
-    func recordFailureIfUnexplained(for activity: Activity) {
+    func recordFailureIfUnexplained(_ fallback: Problem = .helperFailed, for activity: Activity) {
         guard let attempt = attempts[activity],
               attempt.issues.allSatisfy({ $0 == .stalled || $0 == .steamConnection }) else { return }
-        record(.helperFailed, for: activity)
+        record(fallback, for: activity)
     }
 
     func recordHelperResult(status: Int32, interrupted: Bool, for activity: Activity) {
@@ -186,7 +259,7 @@ final class LauncherDiagnostics: ObservableObject {
         let sections = Activity.allCases.compactMap { activity -> String? in
             guard let attempt = attempts[activity], !attempt.issues.isEmpty else { return nil }
             // Bound the GitHub draft URL even when every feature has seen a failure.
-            let issues = attempt.issues.suffix(3).map { "- \($0.rawValue)" }
+            let issues = attempt.issues.suffix(3).map { "- `\($0.rawValue)`: \($0.explanation)" }
             let result = attempt.helperResult.map { [$0.description] } ?? []
             return (["**\(activity.rawValue)**", "Last stage: \(attempt.stage.rawValue)"] + issues + result)
                 .joined(separator: "\n")

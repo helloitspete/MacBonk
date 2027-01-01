@@ -36,11 +36,13 @@ Downloads reuse the Steam sign-in shown in the launcher. If Steam asks you to sc
 
 Open the settings cog and choose **Report a Bug**. Select **Include diagnostics** to add any recorded issues to the GitHub draft. Diagnostics cover Steam sign-in, Steam Cloud sync, Megabonk downloads, update checks and installs, MetalSharp Wine setup, and game launch. Reports contain predefined stages and error categories. Macbonk excludes account and device details, paths, credentials, and raw logs. For a QR issue, describe whether the code appeared and whether the mobile app confirmed approval.
 
+See the [diagnostic code reference](docs/diagnostics.md) for the meaning of each code.
+
 ### Steam Cloud
 
 Opt in with **Sign In with Steam** and scan the QR code with the Steam mobile app. Macbonk stores the reusable Steam Cloud session in macOS Keychain and shows the signed-in username and last confirmed sync time in your local time. **Log Out** removes the saved session from this Mac. Game downloads and updates can reuse this same sign-in.
 
-Macbonk syncs before play and after a normal game exit. **Re-sync** checks both copies on demand. If only one copy changed since the last confirmed sync, Macbonk transfers that copy. If both changed or there is no common baseline, it shows both timestamps and asks which to keep. Each transfer backs up the save it replaces beside the `CloudDir` folder. Steam Cloud uploads are checked against the saved server revision before and after transfer. [SteamKit source](https://github.com/SteamRE/SteamKit/tree/3.5.0) · [QRCoder source](https://github.com/Shane32/QRCoder/tree/v1.6.0)
+Macbonk syncs before play and after a normal game exit. **Re-sync** checks both copies on demand. If only one copy changed since the last confirmed sync, Macbonk transfers that copy. If both changed or there is no common baseline, it shows both timestamps and asks which to keep. If Steam Cloud is empty, only choose **Upload Mac Save** if the local progress belongs to the signed-in account. Cancel leaves both copies alone. Each transfer backs up the save it replaces beside the `CloudDir` folder. Steam Cloud uploads are checked against the saved server revision before and after transfer. [SteamKit source](https://github.com/SteamRE/SteamKit/tree/3.5.0) · [QRCoder source](https://github.com/Shane32/QRCoder/tree/v1.6.0)
 
 ### Download size
 
@@ -48,7 +50,7 @@ The app ZIP includes the Apple silicon builds of DepotDownloader and the Steam C
 
 ### Build the app
 
-On Apple silicon with Xcode, a macOS 27 SDK, and the .NET 10 SDK:
+On Apple silicon with Xcode, a macOS 27 SDK, the .NET 10 SDK and MinGW-w64 (for the Wine display query):
 
 ```sh
 macbonk_version=$(git describe --tags --abbrev=0 --match 'v[0-9]*')
@@ -100,7 +102,7 @@ Macbonk keeps the runtime, downloaded game, and gameplay prefix under `~/Library
 
 - **QR code expires.** Wait for the refreshed code or cancel the download and try again.
 - **Steam denies access.** Check that the account approving the QR sign-in owns Megabonk.
-- **Full screen or resolution.** Display changes in Macbonk apply on the next launch. Choose **Full screen** to open Megabonk in a macOS fullscreen Space, or **Game settings** to let Megabonk choose the mode. The game controls which window buttons are available.
+- **Full screen or resolution.** Display changes in Macbonk apply on the next launch. Choose **Full screen** for borderless play at the full display size, or **Game settings** to let Megabonk choose the mode. Windowed play retains your preferred resolution. Macbonk aligns the game’s local video preferences on the primary display and keeps the original configuration beside it as `config.json.macbonk-original`. Choose **Game settings** to leave those preferences alone.
 - **Checking CrossArch.** MetalSharp can fall back to FEX if CrossArch fails to load. Confirm the active translator before comparing performance. [MetalSharp Wine release notes](https://github.com/metalsharp/MetalSharp-Wine/releases)
 
 Macbonk is an unofficial launcher. Megabonk and MetalSharp Wine are supplied separately by their respective publishers.

@@ -299,6 +299,12 @@ private final class GameSession: ObservableObject {
         start("cloud-sync", arguments: [cloudSaves.path], credentials: cloudAccount)
     }
 
+    func cancelConflict() {
+        conflict = nil
+        queuedPlay = nil
+        canPlayOffline = false
+    }
+
     func resolveConflict(useMac: Bool) {
         guard let conflict, var account = cloudAccount else { return }
         account.LocalSnapshot = conflict.LocalSnapshot
@@ -370,8 +376,11 @@ private final class GameSession: ObservableObject {
             let worker = Process()
             worker.executableURL = helper
             worker.arguments = [action, directory.path, String(ProcessInfo.processInfo.processIdentifier)] + arguments
-            if gameTransfer, credentials != nil {
-                worker.arguments?.append("saved-session")
+            if gameTransfer {
+                worker.arguments?.append(credentials == nil ? "qr" : "saved-session")
+                if action == "update-game", let latestGameManifest {
+                    worker.arguments?.append(String(latestGameManifest))
+                }
             }
             worker.environment = ProcessInfo.processInfo.environment.merging(environment) { _, override in override }
             let input = credentials == nil ? nil : Pipe()
@@ -428,8 +437,11 @@ private final class GameSession: ObservableObject {
             }
             return
         }
-        if line == "session-issue:game-process" {
-            diagnostics.record(.gameProcess, for: activity)
+        if line.hasPrefix("session-issue:") {
+            let code = String(line.dropFirst("session-issue:".count))
+            if let problem = LauncherDiagnostics.Problem(rawValue: code) {
+                diagnostics.record(problem, for: activity)
+            }
             return
         }
         if downloadingGame {
@@ -444,7 +456,8 @@ private final class GameSession: ObservableObject {
                 downloadPrompt = "Signing in with your saved Steam session…"
             case "download-auth:rejected":
                 diagnostics.record(.steamExpired, for: activity)
-                if SteamCloudKeychain.remove() { cloudAccount = nil }
+                if !SteamCloudKeychain.remove() { diagnostics.record(.keychain, for: activity) }
+                cloudAccount = nil
                 downloadPrompt = "Steam rejected the saved sign-in. Requesting a QR code…"
             case "download-phase:installing": diagnostics.stage(.gameInstall, for: activity)
             case "Logging in with QR code...":
@@ -460,8 +473,12 @@ private final class GameSession: ObservableObject {
             default: break
             }
         }
-        if operation == "game-check", line.hasPrefix("game:manifest:") {
-            latestGameManifest = UInt64(line.dropFirst("game:manifest:".count))
+        if activity == .gameUpdateCheck {
+            if line.hasPrefix("game:manifest:") {
+                latestGameManifest = UInt64(line.dropFirst("game:manifest:".count))
+            } else if let problem = LauncherDiagnostics.Problem(cloudResult: line) {
+                diagnostics.record(problem, for: activity)
+            }
             return
         }
         if line.hasPrefix("cloud:account:") {
@@ -493,6 +510,7 @@ private final class GameSession: ObservableObject {
             return
         }
         if line == "Use the Steam Mobile App to sign in with this QR code:" {
+            clearQR()
             pendingQR = SteamQRMatrix()
             return
         }
@@ -571,7 +589,7 @@ private final class GameSession: ObservableObject {
         if let activity = LauncherDiagnostics.Activity(sessionAction: action) {
             switch phase {
             case "cleanup-failed": diagnostics.record(.privateCleanup, for: activity)
-            case "invalid-runtime": diagnostics.record(.runtimeInvalid, for: activity)
+            case "invalid-runtime": diagnostics.recordFailureIfUnexplained(.runtimeInvalid, for: activity)
             case "cancelled": break
             default:
                 if activity == .gameUpdateCheck && latestGameManifest == nil {
@@ -589,7 +607,7 @@ private final class GameSession: ObservableObject {
         } else {
             try? files.removeItem(at: directory)
             if phase == "invalid-runtime" {
-                message = "Choose a signed arm64 MetalSharp Wine build with CrossArch and Mullion."
+                message = ""
             } else if action.hasPrefix("cloud-"), action != "cloud-login", phase != "cancelled" {
                 message = cloudMessage()
             } else if accessDenied {
@@ -634,7 +652,7 @@ private final class GameSession: ObservableObject {
             syncAfterPlay = false
             if completed && shouldSync { syncProgress() }
         } else if action == "cloud-login" {
-            guard phase != "cancelled" else { return }
+            guard phase != "cancelled", !cancelling else { signedInAccount = nil; return }
             guard cloudResult == "cloud:signed-in", let account = signedInAccount else {
                 if cloudResult == "cloud:signed-in" || completed {
                     diagnostics.record(.signInResultMissing, for: .steamSignIn)
@@ -660,8 +678,8 @@ private final class GameSession: ObservableObject {
             }
         } else if action.hasPrefix("cloud-") {
             if cloudResult == "cloud:sign-in-required" {
-                if SteamCloudKeychain.remove() { cloudAccount = nil }
-                else { diagnostics.record(.keychain, for: .cloudSync) }
+                cloudAccount = nil
+                if !SteamCloudKeychain.remove() { diagnostics.record(.keychain, for: .cloudSync) }
             } else if completed, let readSnapshot, var account = cloudAccount {
                 account.Snapshot = readSnapshot
                 account.LastSync = .now
@@ -672,11 +690,12 @@ private final class GameSession: ObservableObject {
                     message = "Progress synced. Macbonk couldn’t update the sync record in Keychain."
                 }
             }
-            if completed, let queuedPlay {
+            if completed, !cancelling, let queuedPlay {
                 self.queuedPlay = nil
                 launchGame(graphics: queuedPlay, followedBySync: true)
-            } else if queuedPlay != nil {
-                canPlayOffline = true
+            } else if queuedPlay != nil && conflict == nil {
+                canPlayOffline = cloudResult == "cloud:connection" || cloudResult == "cloud:timeout"
+                if !canPlayOffline { queuedPlay = nil }
             }
         }
     }
@@ -692,6 +711,9 @@ private final class GameSession: ObservableObject {
     private func cloudMessage() -> String {
         switch cloudResult {
         case "cloud:sign-in-required": "Your Steam sign-in expired. Sign in again to sync."
+        case "cloud:connection": "Macbonk couldn’t connect to Steam. Try again."
+        case "cloud:timeout": "Steam didn’t respond in time. Try again."
+        case "cloud:login-failed": "Steam couldn’t complete sign-in. Try again."
         case "cloud:conflict": "Choose which save to keep before syncing."
         case "cloud:imported": "Steam Cloud progress imported. Any previous local save is backed up."
         case "cloud:exported": "Macbonk progress uploaded to Steam Cloud."
@@ -743,6 +765,10 @@ private struct LauncherView: View {
     }
 
     private var busy: Bool { session.operation != nil || updater.isInstalling }
+    private var hasSettingsStatus: Bool {
+        !session.message.isEmpty || session.gameUpdateMessage != nil || updater.message != nil
+            || session.operation?.hasPrefix("cloud-") == true
+    }
     private var runtimeTransfer: Bool {
         session.operation == "install-runtime" || session.phase == "runtime"
             || session.phase == "installing-runtime"
@@ -758,20 +784,22 @@ private struct LauncherView: View {
 
     var body: some View {
         HStack(spacing: 30) {
-            Image(nsImage: NSApplication.shared.applicationIconImage)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: 277, height: 277)
-                .shadow(color: .black.opacity(0.5), radius: 18, y: 9)
-                .frame(width: 352)
-                .frame(maxHeight: .infinity)
-                .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 17))
-                .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.09)) }
-                .accessibilityHidden(true)
+            VStack(spacing: 18) {
+                Image(nsImage: NSApplication.shared.applicationIconImage)
+                    .resizable()
+                    .aspectRatio(contentMode: .fit)
+                    .frame(width: 277, height: 277)
+                    .shadow(color: .black.opacity(0.5), radius: 18, y: 9)
+                    .accessibilityHidden(true)
+                account
+            }
+            .padding(.horizontal, 20)
+            .frame(width: 352)
+            .frame(maxHeight: .infinity)
+            .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 17))
+            .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.09)) }
 
             VStack(alignment: .leading, spacing: 16) {
-                account
-                Divider()
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if showSettings {
@@ -781,7 +809,6 @@ private struct LauncherView: View {
                         } else {
                             graphics
                         }
-                        notices
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.bottom, 4)
@@ -803,6 +830,14 @@ private struct LauncherView: View {
             migrateDisplaySettings()
             session.discover()
             updater.checkOnLaunch()
+            if let index = CommandLine.arguments.firstIndex(of: "--macbonk-startup"),
+               let nonce = CommandLine.arguments.dropFirst(index + 1).first.flatMap(UUID.init(uuidString:)) {
+                // Acknowledge only after the window has appeared and the main loop is responsive.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                    let marker = FileManager.default.temporaryDirectory.appending(path: nonce.uuidString)
+                    try? Data(String(getpid()).utf8).write(to: marker, options: .withoutOverwriting)
+                }
+            }
         }
         .onReceive(timer) { _ in session.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
@@ -828,22 +863,22 @@ private struct LauncherView: View {
             .interactiveDismissDisabled()
         }
         .alert("Choose which Megabonk save to keep", isPresented: $showConflict, presenting: session.conflict) { conflict in
-            Button("Keep Mac Save") { session.resolveConflict(useMac: true) }
+            Button("Upload Mac Save") { session.resolveConflict(useMac: true) }
             if conflict.RemoteSnapshot != nil {
                 Button("Keep Steam Cloud Save") { session.resolveConflict(useMac: false) }
             }
-            Button("Cancel", role: .cancel) { }
+            Button("Cancel", role: .cancel) { session.cancelConflict() }
         } message: { conflict in
             let local = Date(timeIntervalSince1970: conflict.Local).formatted(date: .abbreviated, time: .shortened)
             let cloud = conflict.Remote.map {
                 Date(timeIntervalSince1970: $0).formatted(date: .abbreviated, time: .shortened)
             } ?? "Missing"
-            Text("Mac save: \(local)\nSteam Cloud: \(cloud)\nMacbonk backs up the save it replaces.")
+            Text("Mac save: \(local)\nSteam Cloud: \(cloud)\nOnly upload if this Mac save belongs to your signed-in account. Macbonk backs up the save it replaces.")
         }
     }
 
     private var account: some View {
-        VStack(alignment: .trailing, spacing: 4) {
+        VStack(spacing: 4) {
             if let username = session.steamUsername {
                 Text("Signed in as \(username)").font(.system(size: 15, weight: .semibold))
                 Text(session.lastSync.map { "Last sync \($0.formatted(date: .abbreviated, time: .shortened))" }
@@ -855,8 +890,8 @@ private struct LauncherView: View {
             }
             Text(versionLine).font(.system(size: 11)).foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, alignment: .trailing)
-        .padding(.bottom, 4)
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
     }
 
     private var graphics: some View {
@@ -864,7 +899,9 @@ private struct LauncherView: View {
             Text("Graphics").font(.title2.weight(.semibold))
             HStack(spacing: 16) {
                 LauncherPicker(title: "Resolution", options: GameResolution.allCases,
-                               selection: $resolution, name: \.name)
+                               selection: $resolution, name: \.name,
+                               overrideLabel: displayMode == .fullscreen ? "Native" : nil)
+                    .disabled(displayMode == .fullscreen)
                 LauncherPicker(title: "Display mode", options: DisplayPreset.allCases,
                                selection: $displayMode, name: \.name)
             }
@@ -909,6 +946,14 @@ private struct LauncherView: View {
                 Text("Settings").font(.title2.weight(.semibold))
                 Spacer()
                 Button("Done") { showSettings = false }
+            }
+            if hasSettingsStatus {
+                settingsSection("Status") {
+                    notices
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
+                }
             }
             settingsSection("Setup") { setup }
             settingsSection("Graphics") {
@@ -1074,10 +1119,12 @@ private struct LauncherView: View {
 
     private var runtimeStatus: String {
         if runtimeTransfer { return session.phase == "installing-runtime" ? "Installing" : "Downloading" }
+        if session.phase == "invalid-runtime" { return "Validation failed" }
         return session.runtime == nil ? "Not found" : "Ready"
     }
     private var runtimeStatusColor: Color {
         if runtimeTransfer { return .cyan }
+        if session.phase == "invalid-runtime" { return .orange }
         return session.runtime == nil ? .orange : .mint
     }
     private var gameStatus: String {
@@ -1144,9 +1191,13 @@ private struct LauncherView: View {
 
     private var footer: some View {
         HStack(spacing: 0) {
-            footerButton("Check for Updates", icon: "arrow.down.circle") {
-                updater.check()
-                session.checkForGameUpdate()
+            footerButton(updater.release == nil ? "Check for Updates" : "Update Available",
+                         icon: "arrow.down.circle", width: 190) {
+                showSettings = true
+                if updater.release == nil {
+                    updater.check()
+                    session.checkForGameUpdate()
+                }
             }
             .disabled(busy || updater.isChecking || showConflict)
             footerDivider
@@ -1182,7 +1233,8 @@ private struct LauncherView: View {
         Divider().frame(height: 24)
     }
 
-    private func footerButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func footerButton(_ title: String, icon: String, width: CGFloat? = nil,
+                              action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
                 .font(.system(size: 13, weight: .medium))
@@ -1190,7 +1242,7 @@ private struct LauncherView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: title == "Check for Updates" ? 190 : nil)
+        .frame(width: width)
     }
 
     private func migrateDisplaySettings() {
@@ -1214,6 +1266,7 @@ private struct LauncherPicker<Option: Identifiable & Equatable>: View {
     let options: [Option]
     @Binding var selection: Option
     let name: KeyPath<Option, String>
+    var overrideLabel: String? = nil
     @State private var isOpen = false
 
     var body: some View {
@@ -1223,7 +1276,7 @@ private struct LauncherPicker<Option: Identifiable & Equatable>: View {
                 isOpen.toggle()
             } label: {
                 HStack {
-                    Text(selection[keyPath: name])
+                    Text(overrideLabel ?? selection[keyPath: name])
                     Spacer()
                     Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
                 }
@@ -1236,7 +1289,7 @@ private struct LauncherPicker<Option: Identifiable & Equatable>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-            .accessibilityValue(selection[keyPath: name])
+            .accessibilityValue(overrideLabel ?? selection[keyPath: name])
             .popover(isPresented: $isOpen, arrowEdge: .bottom) {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(options) { option in

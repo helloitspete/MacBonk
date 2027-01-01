@@ -24,9 +24,14 @@ var cloud = client.GetHandler<SteamUnifiedMessages>()!.CreateService<Cloud>();
 var manager = new CallbackManager(client);
 var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 var loggedOn = new TaskCompletionSource<SteamUser.LoggedOnCallback>(TaskCreationOptions.RunContinuationsAsynchronously);
+var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 using var onConnect = manager.Subscribe<SteamClient.ConnectedCallback>(_ => connected.TrySetResult());
 using var onLogin = manager.Subscribe<SteamUser.LoggedOnCallback>(message => loggedOn.TrySetResult(message));
-using var onDisconnect = manager.Subscribe<SteamClient.DisconnectedCallback>(_ => timeout.Cancel());
+using var onDisconnect = manager.Subscribe<SteamClient.DisconnectedCallback>(_ =>
+{
+    disconnected.TrySetResult();
+    timeout.Cancel();
+});
 using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false })
 {
     Timeout = TimeSpan.FromSeconds(45)
@@ -46,7 +51,7 @@ try
     if (operation == "game-version")
     {
         user.LogOnAnonymous();
-        if ((await loggedOn.Task.WaitAsync(cancellation)).Result != EResult.OK) return 1;
+        CheckLogOn((await loggedOn.Task.WaitAsync(cancellation)).Result);
         var apps = client.GetHandler<SteamApps>()!;
         var info = await apps.PICSGetProductInfo(new SteamApps.PICSRequest(appId), null).ToTask().WaitAsync(cancellation);
         if (info.Results == null) return 1;
@@ -107,10 +112,8 @@ try
         ShouldRememberPassword = true,
     });
     var login = await loggedOn.Task.WaitAsync(cancellation);
-    if (login.Result is EResult.Expired or EResult.Revoked or EResult.InvalidPassword or EResult.AccessDenied)
-        throw new CloudError("cloud:sign-in-required");
-    if (login.Result != EResult.OK || client.SteamID == null)
-        throw new CloudError($"cloud:login-failed ({login.Result})");
+    CheckLogOn(login.Result);
+    if (client.SteamID == null) throw new CloudError("cloud:login-failed");
     if (operation == "login")
     {
         Emit("account", account);
@@ -132,7 +135,8 @@ try
         if (file.persist_state != ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted) continue;
         var fullPath = RemotePath(list, file);
         if (fullPath != null && expectedPaths.TryGetValue(fullPath, out var shortName))
-            saves.Add(shortName, (file, fullPath));
+            if (file.sha_file.Length != 20 || !saves.TryAdd(shortName, (file, fullPath)))
+                throw new CloudError("cloud:unsupported-file");
     }
     if (saves.Count != 0 && saves.Count != saveNames.Length) throw new CloudError("cloud:incomplete-cloud");
     if (saves.Count == 0 && list.files.Any(file =>
@@ -140,19 +144,13 @@ try
         && saveNames.Contains(file.file_name.Replace('\\', '/').Split('/').Last())))
         throw new CloudError("cloud:unsupported-file");
 
-    var local = new Dictionary<string, byte[]>();
-    foreach (var name in saveNames)
-    {
-        var path = Path.Combine(directory, name);
-        var info = new FileInfo(path);
-        if (!info.Exists) continue;
-        if (info.LinkTarget != null || info.Length is <= 0 or > sizeLimit)
-            throw new CloudError("cloud:incomplete-local");
-        local.Add(name, File.ReadAllBytes(path));
-    }
-    if (local.Count != 0 && local.Count != saveNames.Length) throw new CloudError("cloud:incomplete-local");
-    var localSnapshot = local.Count == saveNames.Length ? Snapshot(saveNames.Select(name => SHA1.HashData(local[name]))) : null;
-    var cloudSnapshot = saves.Count == saveNames.Length ? Snapshot(saveNames.Select(name => saves[name].File.sha_file)) : null;
+    var local = CloudSync.ReadLocal(directory, saveNames, sizeLimit);
+    string? Fingerprint(Dictionary<string, byte[]> data) => data.Count == 0 ? null :
+        CloudSync.Snapshot(saveNames.Select(name => SHA1.HashData(data[name])));
+    var localSnapshot = Fingerprint(local);
+    void CheckLocal() => CloudSync.CheckSnapshot(localSnapshot, Fingerprint(CloudSync.ReadLocal(directory, saveNames, sizeLimit)));
+    var pending = Path.Combine(args[1], ".macbonk-upload-pending");
+    var cloudSnapshot = saves.Count == saveNames.Length ? CloudSync.Snapshot(saveNames.Select(name => saves[name].File.sha_file)) : null;
     if (localSnapshot == null && cloudSnapshot == null)
     {
         Console.WriteLine("cloud:no-save");
@@ -160,18 +158,19 @@ try
     }
     if (localSnapshot == cloudSnapshot)
     {
+        File.Delete(pending);
         Synced("up-to-date", localSnapshot!);
         return 0;
     }
     if (operation == "sync")
     {
-        operation = CloudSync.Choose(localSnapshot, cloudSnapshot, account.Snapshot);
+        operation = File.Exists(pending) && localSnapshot != null ? "conflict" : CloudSync.Choose(localSnapshot, cloudSnapshot, account.Snapshot);
         if (operation == "conflict")
         {
             Emit("conflict-detail", new
             {
                 Local = saveNames.Max(name => new DateTimeOffset(File.GetLastWriteTimeUtc(Path.Combine(directory, name))).ToUnixTimeSeconds()),
-                Remote = saves.Values.Max(entry => entry.File.time_stamp),
+                Remote = saves.Values.Select(entry => (ulong?)entry.File.time_stamp).Max(),
                 LocalSnapshot = localSnapshot,
                 RemoteSnapshot = cloudSnapshot,
             });
@@ -194,25 +193,8 @@ try
             throw new CloudError("cloud:changed");
 
         SetStage("local import");
-        Directory.CreateDirectory(args[1]);
-        var staging = Directory.CreateDirectory(Path.Combine(args[1], $".macbonk-saves-{Guid.NewGuid():N}"));
-        try
-        {
-            foreach (var (name, data) in snapshot)
-                File.WriteAllBytes(Path.Combine(staging.FullName, name), data);
-            if (Directory.Exists(directory))
-            {
-                var backup = Path.Combine(Path.GetDirectoryName(args[1])!, $"CloudBackup-{Guid.NewGuid():N}");
-                Directory.Move(directory, backup);
-                try { Directory.Move(staging.FullName, directory); }
-                catch { Directory.Move(backup, directory); throw; }
-            }
-            else Directory.Move(staging.FullName, directory);
-        }
-        finally
-        {
-            if (Directory.Exists(staging.FullName)) staging.Delete(recursive: true);
-        }
+        CloudSync.Import(directory, Path.Combine(Path.GetDirectoryName(args[1])!, $"CloudBackup-{Guid.NewGuid():N}"), snapshot, CheckLocal);
+        File.Delete(pending);
         Synced("imported", cloudSnapshot);
     }
     else
@@ -242,6 +224,8 @@ try
         }
 
         SetStage("upload");
+        CheckLocal();
+        File.WriteAllText(pending, "unverified");
         var begin = new CCloud_BeginAppUploadBatch_Request { appid = appId, machine_name = "Macbonk" };
         begin.files_to_upload.AddRange(changes.Keys);
         var batch = await cloud.BeginAppUploadBatch(begin).ToTask().WaitAsync(cancellation);
@@ -252,7 +236,11 @@ try
             if ((await LatestFiles()).current_change_number != list.current_change_number)
                 throw new CloudError("cloud:changed");
             foreach (var (name, change) in changes)
+            {
+                CheckLocal();
                 await Upload(name, change.Data, change.Platforms, batch.Body.batch_id);
+            }
+            CheckLocal();
             completed = true;
         }
         finally
@@ -268,12 +256,14 @@ try
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var refreshed = await LatestFiles();
-            var confirmed = changes.All(change => refreshed.files.Any(file =>
+            var confirmed = saveNames.All(name => refreshed.files.Count(file =>
                 file.persist_state == ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted
-                && RemotePath(refreshed, file) == change.Key
-                && SHA1.HashData(change.Value.Data).AsSpan().SequenceEqual(file.sha_file)));
+                && RemotePath(refreshed, file) == cloudRoot + accountId + "/" + name
+                && SHA1.HashData(local[name]).AsSpan().SequenceEqual(file.sha_file)) == 1);
             if (confirmed)
             {
+                CheckLocal();
+                File.Delete(pending);
                 Synced("exported", localSnapshot);
                 return 0;
             }
@@ -284,6 +274,12 @@ try
     return 0;
 }
 catch (CloudError error) { Console.WriteLine(error.Message); return 1; }
+catch (OperationCanceledException) when (disconnected.Task.IsCompleted) { Console.WriteLine("cloud:connection"); return 1; }
+catch (OperationCanceledException) { Console.WriteLine("cloud:timeout"); return 1; }
+catch (EndOfStreamException) { Console.WriteLine("cloud:integrity-failed"); return 1; }
+catch (InvalidDataException) { Console.WriteLine("cloud:integrity-failed"); return 1; }
+catch (AuthenticationException) { Console.WriteLine("cloud:login-failed"); return 1; }
+catch (HttpRequestException) { Console.WriteLine("cloud:connection"); return 1; }
 catch (Exception error) { Console.WriteLine($"cloud:failed ({stage}, {error.GetType().Name})"); return 1; }
 finally
 {
@@ -300,6 +296,23 @@ void SetStage(string next)
     Console.WriteLine("session-stage:" + next);
 }
 
+static void CheckLogOn(EResult result)
+{
+    switch (result)
+    {
+        case EResult.OK: return;
+        case EResult.Expired or EResult.Revoked or EResult.InvalidPassword or EResult.AccessDenied:
+            throw new CloudError("cloud:sign-in-required");
+        case EResult.NoConnection or EResult.ConnectFailed or EResult.RemoteDisconnect
+            or EResult.ServiceUnavailable or EResult.TryAnotherCM:
+            throw new CloudError("cloud:connection");
+        case EResult.Timeout:
+            throw new CloudError("cloud:timeout");
+        default:
+            throw new CloudError("cloud:login-failed");
+    }
+}
+
 async Task<CCloud_GetAppFileChangelist_Response> LatestFiles()
 {
     var response = await cloud.GetAppFileChangelist(new() { appid = appId }).ToTask().WaitAsync(cancellation);
@@ -312,7 +325,7 @@ static void Emit<T>(string type, T value)
     Console.WriteLine($"cloud:{type}:{Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(value))}");
 }
 
-static string Snapshot(IEnumerable<byte[]> hashes) => string.Join(":", hashes.Select(Convert.ToHexString));
+
 
 static void Synced(string result, string snapshot)
 {
@@ -412,7 +425,7 @@ static Uri SignedUrl(string host, string path)
     return new Uri("https://" + host + path);
 }
 
-sealed class CloudError(string code) : Exception(code);
+
 
 sealed record CloudAccount(string Username, string Token, string? Snapshot = null,
     string? LocalSnapshot = null, string? RemoteSnapshot = null);

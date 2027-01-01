@@ -28,6 +28,11 @@ diagnostic_stage() {
   printf 'session-stage:%s\n' "$1"
 }
 
+diagnostic_failure() {
+  printf 'session-issue:%s\n' "$1"
+  exit "${2:-1}"
+}
+
 cleanup() {
   local result=$?
   local eject_failed=0
@@ -40,6 +45,7 @@ cleanup() {
   if [[ -n $watchdog ]]; then
     kill "$watchdog" 2>/dev/null || true
   fi
+  cd "$control" || true
   if (( mounted )); then
     if ! /usr/bin/hdiutil detach -quiet "$mount" &&
        ! /usr/bin/hdiutil detach -quiet -force "$mount"; then
@@ -51,7 +57,7 @@ cleanup() {
     rm -rf "$stage"
   fi
   if [[ -n $lock ]]; then
-    rmdir "$lock" || true
+    rm -f "$lock.stage" "$lock"
   fi
   if (( eject_failed )); then
     phase cleanup-failed
@@ -92,8 +98,10 @@ private_home() {
   local key
   key=$(/usr/bin/openssl rand -hex 32)
   printf '%s\0' "$key" | /usr/bin/hdiutil create -quiet -size 8g -fs APFS -type SPARSE \
-    -volname "Macbonk Steam Session" -encryption AES-256 -stdinpass "$image"
-  printf '%s\0' "$key" | /usr/bin/hdiutil attach -quiet -nobrowse -mountpoint "$mount" -stdinpass "$image"
+    -volname "Macbonk Steam Session" -encryption AES-256 -stdinpass "$image" ||
+    diagnostic_failure STEAM_PRIVATE_SETUP
+  printf '%s\0' "$key" | /usr/bin/hdiutil attach -quiet -nobrowse -mountpoint "$mount" -stdinpass "$image" ||
+    diagnostic_failure STEAM_PRIVATE_SETUP
   mounted=1
   export HOME="$mount/home" CFFIXED_USER_HOME="$mount/home" TMPDIR="$mount/tmp/"
   export XDG_CACHE_HOME="$mount/cache" XDG_CONFIG_HOME="$mount/config" DOTNET_CLI_HOME="$mount/home"
@@ -102,44 +110,70 @@ private_home() {
   cd "$HOME"
 }
 
+invalid_runtime() {
+  phase invalid-runtime
+  diagnostic_failure "$1"
+}
+
 validate_runtime() {
   diagnostic_stage runtime-verify
   local runtime=$1
   local wine="$runtime/Contents/MacOS/wine"
-  if [[ ! -x $wine || $(/usr/bin/file -b "$wine") != *arm64* ||
-        ! -f $runtime/Contents/lib/mullion/aarch64-windows/d3d11.dll ]] ||
-     ! /usr/bin/codesign --verify --deep --strict "$runtime" ||
-     ! /usr/bin/codesign -d --entitlements :- "$runtime" 2>/dev/null |
-         /usr/bin/grep -F 'com.apple.developer.cross-architecture-support' >/dev/null; then
-    phase invalid-runtime
-    exit 1
+  [[ -x $wine ]] || invalid_runtime WINE_EXECUTABLE
+  [[ $(/usr/bin/file -b "$wine") == *arm64* ]] || invalid_runtime WINE_ARCHITECTURE
+  [[ -f $runtime/Contents/lib/mullion/aarch64-windows/d3d11.dll ]] || invalid_runtime WINE_MULLION
+  /usr/bin/codesign --verify --deep --strict "$runtime" || invalid_runtime WINE_SIGNATURE
+  /usr/bin/codesign -d --entitlements :- "$runtime" 2>/dev/null |
+    /usr/bin/grep -F 'com.apple.developer.cross-architecture-support' >/dev/null ||
+    invalid_runtime WINE_CROSSARCH
+}
+
+reserve() {
+  # shlock atomically reclaims a lock only if the owner has exited.
+  local target="$1.macbonk-lock"
+  if ! /usr/bin/shlock -p "$$" -f "$target"; then
+    # shlock also rejects stale files created in the current second.
+    sleep 1.1
+    /usr/bin/shlock -p "$$" -f "$target" || diagnostic_failure "$2"
+  fi
+  lock=$target
+  if [[ -f $lock.stage ]]; then
+    # Never recursively delete an untrusted path left by a crashed process.
+    printf 'session-issue:INSTALL_INTERRUPTED\n'
+  fi
+  if [[ -d $1.installing ]]; then
+    # Older versions stored no owner PID. Never take over an active install.
+    diagnostic_failure "$2"
   fi
 }
 
 prepare_runtime() {
   local runtime=$1
   if [[ ! -x $runtime/Contents/MacOS/wine && $2 == download ]]; then
-    mkdir -p "$(dirname "$runtime")"
-    mkdir "$runtime.installing"
-    lock="$runtime.installing"
-    stage=$(mktemp -d "$(dirname "$runtime")/.runtime.XXXXXXXX")
+    mkdir -p "$(dirname "$runtime")" || diagnostic_failure WINE_INSTALL
+    reserve "$runtime" WINE_INSTALL
+    stage=$(mktemp -d "$(dirname "$runtime")/.runtime.XXXXXXXX") || diagnostic_failure WINE_INSTALL
+    printf "%s\n" "$stage" > "$lock.stage"
     local archive="$stage/MetalSharp-Wine.zip"
     ln -s "$archive" "$control/runtime-archive"
     phase runtime
     diagnostic_stage runtime-download
     run /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --retry 2 --connect-timeout 15 --max-time 1800 --output "$archive" \
-      https://github.com/metalsharp/MetalSharp-Wine/releases/download/v17.0/MetalSharp-Wine-17.0-arm64.zip
+      https://github.com/metalsharp/MetalSharp-Wine/releases/download/v17.0/MetalSharp-Wine-17.0-arm64.zip ||
+      diagnostic_failure WINE_DOWNLOAD "$?"
     phase installing-runtime
     diagnostic_stage runtime-verify
     local digest
     digest=$(/usr/bin/shasum -a 256 "$archive")
-    [[ ${digest%% *} == 58cf423adc02731d9ab285d2b47c30d16eb6826c834c2f0e4ba512dba08fe6a9 ]]
-    run /usr/bin/ditto -x -k "$archive" "$stage"
+    [[ ${digest%% *} == 58cf423adc02731d9ab285d2b47c30d16eb6826c834c2f0e4ba512dba08fe6a9 ]] ||
+      diagnostic_failure WINE_ARCHIVE_INTEGRITY
+    run /usr/bin/ditto -x -k "$archive" "$stage" || diagnostic_failure WINE_ARCHIVE_EXTRACT "$?"
     validate_runtime "$stage/MetalSharp-Wine.app"
     diagnostic_stage runtime-install
-    [[ ! -e $runtime ]]
-    mv "$stage/MetalSharp-Wine.app" "$runtime"
+    [[ ! -e $runtime ]] || diagnostic_failure WINE_INSTALL
+    [[ ! -e $control/stop ]] || { phase cancelled; exit 1; }
+    mv "$stage/MetalSharp-Wine.app" "$runtime" || diagnostic_failure WINE_INSTALL
   else
     validate_runtime "$runtime"
   fi
@@ -149,14 +183,13 @@ case $operation in
   download|update-game)
     # Keep the working directory, account.config, SteamKit state, and temporary files
     # on a disposable encrypted volume. Only game files are copied out.
-    mkdir -p "$(dirname "$location")"
+    mkdir -p "$(dirname "$location")" || diagnostic_failure GAME_INSTALL_WRITE
     if [[ $operation == update-game ]]; then
       [[ -d $location && ! -L $location ]]
     else
       [[ ! -e $location ]]
     fi
-    mkdir "$location.installing"
-    lock="$location.installing"
+    reserve "$location" GAME_INSTALL_LOCK
     tool="$(dirname "$0")/DepotDownloader"
     phase private-session
     private_home
@@ -177,34 +210,42 @@ case $operation in
       run "$tool" "${depot_args[@]}" -qr </dev/null
     fi
     [[ -f $mount/game/Megabonk.exe && -f $mount/game/GameAssembly.dll &&
-       -f $mount/game/Megabonk_Data/boot.config ]]
+       -f $mount/game/Megabonk_Data/boot.config ]] || diagnostic_failure GAME_FILES_INCOMPLETE
     phase installing
-    stage=$(mktemp -d "$(dirname "$location")/.megabonk.XXXXXXXX")
+    stage=$(mktemp -d "$(dirname "$location")/.megabonk.XXXXXXXX") || diagnostic_failure GAME_INSTALL_WRITE
+    printf "%s\n" "$stage" > "$lock.stage"
     shopt -s dotglob nullglob
     for item in "$mount/game/"*; do
       case ${item##*/} in
         .DepotDownloader|account.config) continue ;;
       esac
-      /usr/bin/ditto "$item" "$stage/${item##*/}"
+      /usr/bin/ditto "$item" "$stage/${item##*/}" || diagnostic_failure GAME_INSTALL_WRITE
     done
     manifests=("$mount/game/.DepotDownloader"/3405342_*.manifest)
     if (( ${#manifests[@]} == 1 )); then
       manifest=${manifests[0]##*/3405342_}
       manifest=${manifest%.manifest}
-      if [[ $manifest =~ ^[0-9]+$ ]]; then
+      if [[ $manifest =~ ^[1-9][0-9]*$ ]]; then
         printf '%s\n' "$manifest" > "$stage/.macbonk-steam-manifest"
       fi
+    fi
+    [[ -s $stage/.macbonk-steam-manifest ]] || diagnostic_failure GAME_MANIFEST_MISSING
+    [[ -s $stage/Megabonk.exe && -s $stage/GameAssembly.dll && -s $stage/Megabonk_Data/boot.config ]] ||
+      diagnostic_failure GAME_FILES_INCOMPLETE
+    if [[ $operation == update-game && -n ${6:-} && $manifest != "$6" ]]; then
+      diagnostic_failure GAME_MANIFEST_CHANGED
     fi
     cd "$control"
     /usr/bin/hdiutil detach -quiet "$mount"
     mounted=0
     rm -f "$image"
+    [[ ! -e $control/stop ]] || { phase cancelled; exit 1; }
     if [[ $operation == update-game ]]; then
-      [[ -f $stage/.macbonk-steam-manifest ]]
-      "$(dirname "$0")/../MacOS/MacbonkUpdater" --replace-game "$location" "$stage"
+      "$(dirname "$0")/../MacOS/MacbonkUpdater" --replace-game "$location" "$stage" ||
+        diagnostic_failure GAME_UPDATE_REPLACE "$?"
     else
       [[ ! -e $location ]]
-      mv "$stage" "$location"
+      mv "$stage" "$location" || diagnostic_failure GAME_INSTALL_WRITE
       stage=
     fi
     phase downloaded
@@ -236,11 +277,7 @@ case $operation in
     export MACBONK_GAME_DIR="$location" MACBONK_WINE_APP="$runtime" MACBONK_PREFIX="$7"
     phase playing
     diagnostic_stage playing
-    run "$(dirname "$0")/macbonk" play >/dev/null || {
-      status=$?
-      printf '%s\n' session-issue:game-process
-      exit "$status"
-    }
+    run "$(dirname "$0")/macbonk" play >/dev/null || diagnostic_failure GAME_EXIT "$?"
     phase finished
     ;;
   *) exit 2 ;;

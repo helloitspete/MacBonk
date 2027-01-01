@@ -71,11 +71,12 @@ struct MacbonkRelease: Sendable {
 }
 
 private enum UpdateError: LocalizedError {
-    case release, archive, location, bundle, helper
+    case release, download, archive, location, bundle, helper
 
     var errorDescription: String? {
         switch self {
         case .release: "Macbonk couldn’t verify the latest GitHub release."
+        case .download: "GitHub couldn’t provide the Macbonk update archive."
         case .archive: "The download didn’t match the GitHub release. Try downloading it again."
         case .location: "Macbonk couldn’t stage the update here. Move the app to a writable folder and try again."
         case .bundle: "The downloaded app failed verification."
@@ -127,7 +128,7 @@ enum ReleaseDownload {
         defer { session.finishTasksAndInvalidate() }
         let (download, response) = try await session.download(from: release.url)
         defer { try? FileManager.default.removeItem(at: download) }
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateError.archive }
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw UpdateError.download }
         try release.verify(download)
 
         // The installer atomically exchanges the two bundles on the same volume.
@@ -259,6 +260,7 @@ final class ReleaseUpdater: ObservableObject {
                 NSApplication.shared.terminate(nil)
             } catch {
                 let problem: LauncherDiagnostics.Problem = switch error {
+                case UpdateError.download: .updateDownloadFailed
                 case UpdateError.archive: .updateArchive
                 case UpdateError.location: .updateLocation
                 case UpdateError.bundle: .updateBundle

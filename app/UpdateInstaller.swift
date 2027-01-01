@@ -1,9 +1,9 @@
-import Foundation
+import AppKit
 
 // This process runs from the old app and replaces its bundle after the launcher exits.
 @main
 struct UpdateInstaller {
-    static func main() {
+    static func main() async {
         let args = CommandLine.arguments
         if args.count == 4, args[1] == "--replace-game" {
             let installed = URL(fileURLWithPath: args[2], isDirectory: true)
@@ -30,12 +30,12 @@ struct UpdateInstaller {
 
         if !exchange(installed, candidate) {
             try? FileManager.default.removeItem(at: stage)
-            _ = open(installed, failed: true)
-        } else if open(installed, failed: false) {
+            _ = await open(installed, failed: true)
+        } else if await open(installed, failed: false) {
             try? FileManager.default.removeItem(at: stage)
         } else if exchange(installed, candidate) {
             try? FileManager.default.removeItem(at: stage)
-            _ = open(installed, failed: true)
+            _ = await open(installed, failed: true)
         }
     }
 
@@ -43,16 +43,25 @@ struct UpdateInstaller {
         renameatx_np(AT_FDCWD, installed.path, AT_FDCWD, candidate.path, UInt32(RENAME_SWAP)) == 0
     }
 
-    private static func open(_ app: URL, failed: Bool) -> Bool {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-n", app.path] + (failed ? ["--args", "--macbonk-update-failed"] : [])
-        do {
-            try process.run()
-            process.waitUntilExit()
-            return process.terminationStatus == 0
-        } catch {
-            return false
+    @MainActor
+    private static func open(_ app: URL, failed: Bool) async -> Bool {
+        let nonce = UUID().uuidString
+        let marker = FileManager.default.temporaryDirectory.appending(path: nonce)
+        defer { try? FileManager.default.removeItem(at: marker) }
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        config.arguments = failed ? ["--macbonk-update-failed"] : ["--macbonk-startup", nonce]
+        guard let instance = try? await NSWorkspace.shared.openApplication(at: app, configuration: config)
+            else { return false }
+        if failed { return true }
+        for _ in 0..<300 {
+            if instance.isTerminated { return false }
+            if (try? String(contentsOf: marker, encoding: .utf8)) == String(instance.processIdentifier) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(100))
         }
+        instance.terminate()
+        return false
     }
 }
