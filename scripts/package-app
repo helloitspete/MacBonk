@@ -59,6 +59,7 @@ PLIST
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
   -module-cache-path "$stage/ModuleCache" "$root/app/MacBonk.swift" "$root/app/ReleaseUpdater.swift" \
+  "$root/app/LauncherDiagnostics.swift" \
   -o "$contents/MacOS/MacBonk"
 xcrun --sdk macosx swiftc -swift-version 6 -parse-as-library -O \
   -sdk "$(xcrun --sdk macosx --show-sdk-path)" -target arm64-apple-macos27.0 \
@@ -79,26 +80,23 @@ QRCoder 1.6.0 source and MIT license: https://github.com/Shane32/QRCoder/tree/v1
 .NET runtime source and notices: https://github.com/dotnet/runtime
 NOTICE
 
-depot_archive="$stage/DepotDownloader.zip"
-if [[ -n ${MACBONK_DEPOT_ARCHIVE:-} ]]; then
-  cp "$MACBONK_DEPOT_ARCHIVE" "$depot_archive"
-else
-  /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
-    --retry 2 --connect-timeout 15 --max-time 180 --output "$depot_archive" \
-    https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-macos-arm64.zip
-fi
-digest=$(/usr/bin/shasum -a 256 "$depot_archive")
-[[ ${digest%% *} == 60e80c7c496f3f9a079cd3c62036b35d088c27bc0149baf38f009eb57a52f6a5 ]] ||
-  fail 'The DepotDownloader archive does not match the pinned release.'
 mkdir "$stage/depot"
-/usr/bin/ditto -x -k "$depot_archive" "$stage/depot"
-install -m 755 "$stage/depot/DepotDownloader" "$contents/Resources/DepotDownloader"
+tar -xzf "$root/third-party/DepotDownloader-3.4.0-source.tar.gz" --strip-components 1 -C "$stage/depot"
+/usr/bin/patch -s -d "$stage/depot" -p1 < "$root/third-party/DepotDownloader-Macbonk.patch"
+(
+  cd "$stage/depot"
+  dotnet publish DepotDownloader/DepotDownloader.csproj --configuration Release \
+    --runtime osx-arm64 --self-contained true -p:PublishSingleFile=true \
+    -p:EnableCompressionInSingleFile=true --output "$stage/depot-output"
+)
+install -m 755 "$stage/depot-output/DepotDownloader" "$contents/Resources/DepotDownloader"
 install -m 644 "$stage/depot/LICENSE" "$contents/Resources/DepotDownloader-LICENSE"
 cat > "$contents/Resources/DepotDownloader-SOURCE.txt" <<'NOTICE'
 DepotDownloader 3.4.0 is distributed under the GNU General Public License, version 2.
-Corresponding source and build instructions for the upstream Apple silicon release:
-https://github.com/SteamRE/DepotDownloader/tree/DepotDownloader_3.4.0
-https://github.com/SteamRE/DepotDownloader/archive/refs/tags/DepotDownloader_3.4.0.tar.gz
+Macbonk builds it with stdin support for handing off an authorized Steam session.
+Corresponding upstream archive, Macbonk patch, and build instructions:
+https://github.com/helloitspete/MacBonk/tree/main/third-party
+https://github.com/helloitspete/MacBonk/blob/main/scripts/package-app
 NOTICE
 if [[ -n $identity ]]; then
   codesign --force --sign "$identity" --options runtime --timestamp "$contents/MacOS/MacbonkUpdater"

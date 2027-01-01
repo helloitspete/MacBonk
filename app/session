@@ -16,6 +16,16 @@ mounted=0
 phase() {
   printf '%s\n' "$1" > "$control/phase.next"
   mv -f "$control/phase.next" "$control/phase"
+  case $operation:$1 in
+    download:private-session|download:connecting|download:installing|\
+    update-game:private-session|update-game:connecting|update-game:installing)
+      printf 'download-phase:%s\n' "$1"
+      ;;
+  esac
+}
+
+diagnostic_stage() {
+  printf 'session-stage:%s\n' "$1"
 }
 
 cleanup() {
@@ -93,6 +103,7 @@ private_home() {
 }
 
 validate_runtime() {
+  diagnostic_stage runtime-verify
   local runtime=$1
   local wine="$runtime/Contents/MacOS/wine"
   if [[ ! -x $wine || $(/usr/bin/file -b "$wine") != *arm64* ||
@@ -115,15 +126,18 @@ prepare_runtime() {
     local archive="$stage/MetalSharp-Wine.zip"
     ln -s "$archive" "$control/runtime-archive"
     phase runtime
+    diagnostic_stage runtime-download
     run /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
       --retry 2 --connect-timeout 15 --max-time 1800 --output "$archive" \
       https://github.com/metalsharp/MetalSharp-Wine/releases/download/v17.0/MetalSharp-Wine-17.0-arm64.zip
     phase installing-runtime
+    diagnostic_stage runtime-verify
     local digest
     digest=$(/usr/bin/shasum -a 256 "$archive")
     [[ ${digest%% *} == 58cf423adc02731d9ab285d2b47c30d16eb6826c834c2f0e4ba512dba08fe6a9 ]]
     run /usr/bin/ditto -x -k "$archive" "$stage"
     validate_runtime "$stage/MetalSharp-Wine.app"
+    diagnostic_stage runtime-install
     [[ ! -e $runtime ]]
     mv "$stage/MetalSharp-Wine.app" "$runtime"
   else
@@ -144,10 +158,24 @@ case $operation in
     mkdir "$location.installing"
     lock="$location.installing"
     tool="$(dirname "$0")/DepotDownloader"
+    phase private-session
     private_home
     mkdir "$mount/game"
     phase connecting
-    run "$tool" -app 3405340 -depot 3405342 -os windows -qr -dir "$mount/game" </dev/null
+    depot_args=(-app 3405340 -depot 3405342 -os windows -dir "$mount/game")
+    if [[ ${5:-} == saved-session ]]; then
+      printf '%s\n' download-auth:saved
+      if run "$tool" "${depot_args[@]}" -macbonk-session-stdin; then
+        :
+      else
+        status=$?
+        [[ $status == 77 ]] || exit "$status"
+        printf '%s\n' download-auth:rejected
+        run "$tool" "${depot_args[@]}" -qr </dev/null
+      fi
+    else
+      run "$tool" "${depot_args[@]}" -qr </dev/null
+    fi
     [[ -f $mount/game/Megabonk.exe && -f $mount/game/GameAssembly.dll &&
        -f $mount/game/Megabonk_Data/boot.config ]]
     phase installing
@@ -182,6 +210,7 @@ case $operation in
     phase downloaded
     ;;
   game-check)
+    diagnostic_stage game-check
     tool="$(dirname "$0")/MacbonkCloud"
     export HOME="$control" DOTNET_BUNDLE_EXTRACT_BASE_DIR="$control"
     run "$tool" game-version "$location"
@@ -189,8 +218,10 @@ case $operation in
     ;;
   cloud-login|cloud-sync|cloud-pull|cloud-push)
     tool="$(dirname "$0")/MacbonkCloud"
+    diagnostic_stage private-session
     private_home
     phase connecting
+    diagnostic_stage connecting
     run "$tool" "${operation#cloud-}" "$location"
     cd "$control"
     phase finished
@@ -204,7 +235,12 @@ case $operation in
     prepare_runtime "$runtime" "${6:-download}"
     export MACBONK_GAME_DIR="$location" MACBONK_WINE_APP="$runtime" MACBONK_PREFIX="$7"
     phase playing
-    run "$(dirname "$0")/macbonk" play
+    diagnostic_stage playing
+    run "$(dirname "$0")/macbonk" play >/dev/null || {
+      status=$?
+      printf '%s\n' session-issue:game-process
+      exit "$status"
+    }
     phase finished
     ;;
   *) exit 2 ;;

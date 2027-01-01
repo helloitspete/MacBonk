@@ -95,6 +95,11 @@ private struct SteamCloudAccount: Codable {
     var RemoteSnapshot: String?
 }
 
+private struct DownloadSteamSession: Encodable {
+    let Username: String
+    let Token: String
+}
+
 private struct SteamCloudConflict: Decodable {
     let Local: Double
     let Remote: Double?
@@ -156,7 +161,9 @@ private final class GameSession: ObservableObject {
     @Published private(set) var canPlayOffline = false
     @Published private(set) var gameUpdateMessage: String?
     @Published private(set) var canUpdateGame = false
+    @Published private(set) var downloadPrompt = "Connecting to Steam…"
 
+    private let diagnostics: LauncherDiagnostics
     private let files = FileManager.default
     private var process: Process?
     private var control: URL?
@@ -172,6 +179,13 @@ private final class GameSession: ObservableObject {
 
     var steamUsername: String? { cloudAccount?.Username }
     var lastSync: Date? { cloudAccount?.LastSync }
+    private var activeDiagnostic: LauncherDiagnostics.Activity? {
+        operation.flatMap(LauncherDiagnostics.Activity.init(sessionAction:))
+    }
+
+    init(diagnostics: LauncherDiagnostics) {
+        self.diagnostics = diagnostics
+    }
     // Byte count for the checksum-pinned MetalSharp Wine archive in app/session.
     let runtimeDownloadSize: Int64 = 1_626_604_585
     var runtimeInstallFolder: URL { cachedRuntime.deletingLastPathComponent() }
@@ -223,7 +237,9 @@ private final class GameSession: ObservableObject {
         panel.treatsFilePackagesAsDirectories = false
         guard panel.runModal() == .OK, let location = panel.url else { return }
         let candidate = isRuntime(location) ? location : location.appending(path: "MetalSharp-Wine.app")
+        diagnostics.begin(.runtimeSetup, at: .runtimeVerify)
         guard isRuntime(candidate) else {
+            diagnostics.record(.runtimeInvalid, for: .runtimeSetup)
             message = "Choose the arm64 MetalSharp-Wine.app or its enclosing folder."
             return
         }
@@ -237,7 +253,7 @@ private final class GameSession: ObservableObject {
     }
 
     func download() {
-        start("download", arguments: [downloadedGame.path])
+        start("download", arguments: [downloadedGame.path], credentials: cloudAccount)
     }
 
     func downloadRuntime() {
@@ -255,7 +271,7 @@ private final class GameSession: ObservableObject {
     func updateGame() {
         guard let game, canUpdateGame else { return }
         gameUpdateMessage = nil
-        start("update-game", arguments: [game.path])
+        start("update-game", arguments: [game.path], credentials: cloudAccount)
     }
 
     func signIn() {
@@ -265,6 +281,8 @@ private final class GameSession: ObservableObject {
     func signOut() {
         guard process == nil else { return }
         guard SteamCloudKeychain.remove() else {
+            diagnostics.begin(.steamSignIn, at: .keychain)
+            diagnostics.record(.keychain, for: .steamSignIn)
             message = "Macbonk couldn’t remove the sign-in from Keychain."
             return
         }
@@ -322,8 +340,16 @@ private final class GameSession: ObservableObject {
 
     private func start(_ action: String, arguments: [String], environment: [String: String] = [:],
                        credentials: SteamCloudAccount? = nil) {
-        guard process == nil, let helper = Bundle.main.url(forResource: "session", withExtension: nil) else {
+        guard process == nil, let activity = LauncherDiagnostics.Activity(sessionAction: action) else { return }
+        diagnostics.begin(activity)
+        guard let helper = Bundle.main.url(forResource: "session", withExtension: nil) else {
+            diagnostics.record(.helperStart, for: activity)
+            message = "Macbonk couldn’t find the helper for this action."
             return
+        }
+        let gameTransfer = action == "download" || action == "update-game"
+        if gameTransfer {
+            downloadPrompt = "Preparing a private Steam session…"
         }
         message = ""
         phase = "preparing"
@@ -344,18 +370,23 @@ private final class GameSession: ObservableObject {
             let worker = Process()
             worker.executableURL = helper
             worker.arguments = [action, directory.path, String(ProcessInfo.processInfo.processIdentifier)] + arguments
+            if gameTransfer, credentials != nil {
+                worker.arguments?.append("saved-session")
+            }
             worker.environment = ProcessInfo.processInfo.environment.merging(environment) { _, override in override }
             let input = credentials == nil ? nil : Pipe()
             if let input { worker.standardInput = input }
             else { worker.standardInput = FileHandle.nullDevice }
-            worker.standardError = FileHandle.nullDevice
             let output = Pipe()
-            worker.standardOutput = action != "play" ? output : FileHandle.nullDevice
+            worker.standardError = gameTransfer ? output : FileHandle.nullDevice
+            worker.standardOutput = output
             worker.terminationHandler = { [weak self] worker in
                 let status = worker.terminationStatus
+                let interrupted = worker.terminationReason == .uncaughtSignal
                 Task { @MainActor in
                     guard let self else { return }
                     await self.outputTask?.value
+                    self.diagnostics.recordHelperResult(status: status, interrupted: interrupted, for: activity)
                     self.finish(action, directory: directory, failed: status != 0)
                 }
             }
@@ -366,23 +397,23 @@ private final class GameSession: ObservableObject {
             if let input, let credentials {
                 let writer = input.fileHandleForWriting
                 defer { try? writer.close() }
-                if let data = try? JSONEncoder().encode(credentials) {
+                let data = gameTransfer
+                    ? try? JSONEncoder().encode(DownloadSteamSession(Username: credentials.Username, Token: credentials.Token))
+                    : try? JSONEncoder().encode(credentials)
+                if let data {
                     try? writer.write(contentsOf: data + Data([0x0A]))
                 }
             }
-            if action != "play" {
-                outputTask = Task { @MainActor [weak self] in
-                    // Discard the upstream log. Only QR modules and recognized progress reach the UI.
-                    do {
-                        for try await line in output.fileHandleForReading.bytes.lines {
-                            self?.receiveHelperLine(line)
-                        }
-                    } catch {
-                        // The helper exit status handles failed or cancelled downloads.
+            outputTask = Task { @MainActor [weak self] in
+                // Only recognized signals enter diagnostics. Keep worker output transient.
+                do {
+                    for try await line in output.fileHandleForReading.bytes.lines {
+                        self?.receiveHelperLine(line)
                     }
-                }
+                } catch {}
             }
         } catch {
+            diagnostics.record(.helperStart, for: activity)
             try? files.removeItem(at: directory)
             phase = ""
             message = error.localizedDescription
@@ -390,7 +421,45 @@ private final class GameSession: ObservableObject {
     }
 
     private func receiveHelperLine(_ line: String) {
-        guard !cancelling else { return }
+        guard !cancelling, let activity = activeDiagnostic else { return }
+        if line.hasPrefix("session-stage:") {
+            if let stage = LauncherDiagnostics.Stage(sessionSignal: String(line.dropFirst("session-stage:".count))) {
+                diagnostics.stage(stage, for: activity)
+            }
+            return
+        }
+        if line == "session-issue:game-process" {
+            diagnostics.record(.gameProcess, for: activity)
+            return
+        }
+        if downloadingGame {
+            switch line {
+            case "download-phase:private-session":
+                diagnostics.stage(.privateSession, for: activity)
+            case "download-phase:connecting":
+                diagnostics.stage(.steamConnection, for: activity)
+                downloadPrompt = "Connecting to Steam…"
+            case "download-auth:saved":
+                diagnostics.stage(.savedSession, for: activity)
+                downloadPrompt = "Signing in with your saved Steam session…"
+            case "download-auth:rejected":
+                diagnostics.record(.steamExpired, for: activity)
+                if SteamCloudKeychain.remove() { cloudAccount = nil }
+                downloadPrompt = "Steam rejected the saved sign-in. Requesting a QR code…"
+            case "download-phase:installing": diagnostics.stage(.gameInstall, for: activity)
+            case "Logging in with QR code...":
+                diagnostics.stage(.requestQR, for: activity)
+                downloadPrompt = "Requesting a download QR code from Steam…"
+            case _ where line.hasPrefix("Failed to authenticate with Steam:"),
+                 _ where line.hasPrefix("Unable to login to Steam3:"),
+                 _ where line.hasPrefix("Unable to get license list:"):
+                diagnostics.record(.steamAuthentication, for: activity)
+            case _ where line.hasPrefix("Lost connection to Steam. Reconnecting"):
+                diagnostics.record(.steamConnection, for: activity)
+                downloadPrompt = "Reconnecting to Steam…"
+            default: break
+            }
+        }
         if operation == "game-check", line.hasPrefix("game:manifest:") {
             latestGameManifest = UInt64(line.dropFirst("game:manifest:".count))
             return
@@ -398,6 +467,7 @@ private final class GameSession: ObservableObject {
         if line.hasPrefix("cloud:account:") {
             if operation == "cloud-login" {
                 signedInAccount = decodeLine(line, prefix: "cloud:account:", as: SteamCloudAccount.self)
+                if signedInAccount != nil { diagnostics.stage(.finishSignIn, for: .steamSignIn) }
             }
             return
         }
@@ -411,34 +481,55 @@ private final class GameSession: ObservableObject {
         }
         if operation?.hasPrefix("cloud-") == true, line.hasPrefix("cloud:") {
             clearQR()
-            if line == "cloud:authorized" { cloudAuthorized = true }
-            else { cloudResult = line }
+            if line == "cloud:authorized" {
+                cloudAuthorized = true
+                diagnostics.stage(.authenticate, for: activity)
+            } else {
+                cloudResult = line
+                if let problem = LauncherDiagnostics.Problem(cloudResult: line) {
+                    diagnostics.record(problem, for: activity)
+                }
+            }
             return
         }
         if line == "Use the Steam Mobile App to sign in with this QR code:" {
-            clearQR()
             pendingQR = SteamQRMatrix()
             return
         }
         if let matrix = pendingQR?.append(line) {
             qrRows = matrix
             pendingQR = nil
+            diagnostics.stage(.waitForQR, for: activity)
+            if downloadingGame {
+                downloadPrompt = "Scan the download QR code and approve it in Steam."
+            }
             return
         }
-        if line.contains("licenses for account!") || line.hasPrefix("Downloading depot ")
-            || line.hasPrefix("Success! Next time") {
+        if downloadingGame, line.contains("licenses for account!") || line.hasPrefix("Downloading depot ")
+            || line.hasPrefix("Success! Next time") || line.hasPrefix("Using Steam3 suggested CellID:") {
             clearQR()
-            downloadProgress = downloadProgress ?? 0
+            if line.hasPrefix("Downloading depot ") {
+                diagnostics.stage(.gameDownload, for: activity)
+                downloadProgress = downloadProgress ?? 0
+            } else {
+                if line.contains("licenses for account!") { diagnostics.stage(.checkLicense, for: activity) }
+                else { diagnostics.stage(.authenticate, for: activity) }
+                downloadPrompt = "Signed in for this download. Checking access to Megabonk…"
+            }
         }
         if line.contains("is not available from this account") || line.contains("does not have access")
             || line.hasPrefix("Insufficient privileges") {
             accessDenied = true
+            if downloadingGame { diagnostics.record(.licenseDenied, for: activity) }
         }
         if let percent = line.firstIndex(of: "%"),
            let value = Double(line[..<percent].trimmingCharacters(in: .whitespaces)),
            (0...100).contains(value) {
             clearQR()
-            downloadProgress = max(downloadProgress ?? 0, value / 100)
+            let previous = downloadProgress ?? 0
+            let progress = max(previous, value / 100)
+            downloadProgress = progress
+            if downloadingGame, progress > previous { diagnostics.progress(activity) }
         }
     }
 
@@ -461,7 +552,14 @@ private final class GameSession: ObservableObject {
             let archive = control.appending(path: "runtime-archive").resolvingSymlinksInPath()
             let size = (try? archive.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
             let bytes = min(Int64(size), runtimeDownloadSize)
-            if runtimeBytes != bytes { runtimeBytes = bytes }
+            if runtimeBytes != bytes {
+                runtimeBytes = bytes
+                if let activity = activeDiagnostic { diagnostics.progress(activity) }
+            }
+        }
+        if !cancelling, let activity = activeDiagnostic,
+           !["playing", "finished", "downloaded", "failed", "invalid-runtime", "cleanup-failed", "cancelled"].contains(state) {
+            diagnostics.recordStall(for: activity)
         }
         if ["installing", "cancelled", "failed", "downloaded", "cleanup-failed"].contains(state) {
             clearQR()
@@ -470,6 +568,21 @@ private final class GameSession: ObservableObject {
 
     private func finish(_ action: String, directory: URL, failed: Bool) {
         refresh()
+        if let activity = LauncherDiagnostics.Activity(sessionAction: action) {
+            switch phase {
+            case "cleanup-failed": diagnostics.record(.privateCleanup, for: activity)
+            case "invalid-runtime": diagnostics.record(.runtimeInvalid, for: activity)
+            case "cancelled": break
+            default:
+                if activity == .gameUpdateCheck && latestGameManifest == nil {
+                    diagnostics.record(.steamRelease, for: activity)
+                } else if failed && activity == .steamSignIn && cloudResult == "cloud:signed-in" {
+                    diagnostics.record(.signInHelperShutdown, for: .steamSignIn)
+                } else if failed && cloudResult != "cloud:conflict" {
+                    diagnostics.recordFailureIfUnexplained(for: activity)
+                }
+            }
+        }
         let completed = !failed && phase == "finished"
         if phase == "cleanup-failed" {
             message = "The private volume couldn’t be ejected. Eject Macbonk Steam Session in Finder."
@@ -477,7 +590,7 @@ private final class GameSession: ObservableObject {
             try? files.removeItem(at: directory)
             if phase == "invalid-runtime" {
                 message = "Choose a signed arm64 MetalSharp Wine build with CrossArch and Mullion."
-            } else if action.hasPrefix("cloud-"), phase != "cancelled" {
+            } else if action.hasPrefix("cloud-"), action != "cloud-login", phase != "cancelled" {
                 message = cloudMessage()
             } else if accessDenied {
                 message = "This Steam account couldn’t access Megabonk. Buy it on Steam or scan again with an account that owns it."
@@ -520,22 +633,44 @@ private final class GameSession: ObservableObject {
             let shouldSync = syncAfterPlay
             syncAfterPlay = false
             if completed && shouldSync { syncProgress() }
-        } else if action == "cloud-login", completed, let account = signedInAccount {
+        } else if action == "cloud-login" {
+            guard phase != "cancelled" else { return }
+            guard cloudResult == "cloud:signed-in", let account = signedInAccount else {
+                if cloudResult == "cloud:signed-in" || completed {
+                    diagnostics.record(.signInResultMissing, for: .steamSignIn)
+                    message = "Steam sign-in didn’t return a session Macbonk could save."
+                } else if phase != "cleanup-failed" {
+                    message = cloudMessage()
+                }
+                return
+            }
             signedInAccount = nil
+            // The helper emits this account only after Steam authenticates it. A
+            // later helper shutdown error doesn't invalidate that authorization.
+            diagnostics.stage(.keychain, for: .steamSignIn)
             guard SteamCloudKeychain.save(account) else {
+                diagnostics.record(.keychain, for: .steamSignIn)
                 message = "Steam sign-in succeeded, but Macbonk couldn’t save it in Keychain."
                 return
             }
             cloudAccount = account
-            if game != nil { syncProgress() }
+            if phase != "cleanup-failed" {
+                message = ""
+                if game != nil { syncProgress() }
+            }
         } else if action.hasPrefix("cloud-") {
             if cloudResult == "cloud:sign-in-required" {
                 if SteamCloudKeychain.remove() { cloudAccount = nil }
+                else { diagnostics.record(.keychain, for: .cloudSync) }
             } else if completed, let readSnapshot, var account = cloudAccount {
                 account.Snapshot = readSnapshot
                 account.LastSync = .now
                 if SteamCloudKeychain.save(account) { cloudAccount = account }
-                else { message = "Progress synced. Macbonk couldn’t update the sync record in Keychain." }
+                else {
+                    diagnostics.stage(.keychain, for: .cloudSync)
+                    diagnostics.record(.keychain, for: .cloudSync)
+                    message = "Progress synced. Macbonk couldn’t update the sync record in Keychain."
+                }
             }
             if completed, let queuedPlay {
                 self.queuedPlay = nil
@@ -548,6 +683,7 @@ private final class GameSession: ObservableObject {
 
     func stop() {
         guard let control, canCancel else { return }
+        if let activity = activeDiagnostic { diagnostics.recordStall(for: activity) }
         cancelling = true
         clearQR()
         try? Data().write(to: control.appending(path: "stop"), options: .atomic)
@@ -555,7 +691,6 @@ private final class GameSession: ObservableObject {
 
     private func cloudMessage() -> String {
         switch cloudResult {
-        case "cloud:signed-in": "Steam sign-in saved on this Mac."
         case "cloud:sign-in-required": "Your Steam sign-in expired. Sign in again to sync."
         case "cloud:conflict": "Choose which save to keep before syncing."
         case "cloud:imported": "Steam Cloud progress imported. Any previous local save is backed up."
@@ -587,14 +722,25 @@ struct MacBonkApp: App {
 }
 
 private struct LauncherView: View {
-    @StateObject private var session = GameSession()
-    @StateObject private var updater = ReleaseUpdater()
+    @Environment(\.openURL) private var openURL
+    @StateObject private var diagnostics: LauncherDiagnostics
+    @StateObject private var session: GameSession
+    @StateObject private var updater: ReleaseUpdater
     @AppStorage("launcherDisplayMode") private var displayMode: DisplayPreset = .game
     @AppStorage("launcherResolution") private var resolution: GameResolution = .game
     @AppStorage("showMetalHUD") private var showHUD = false
     @State private var showConflict = false
-    @State private var showSetup = false
+    @State private var showSettings = false
+    @State private var includeDiagnostics = false
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
+    private let controlsWidth: CGFloat = 465
+
+    init() {
+        let diagnostics = LauncherDiagnostics()
+        _diagnostics = StateObject(wrappedValue: diagnostics)
+        _session = StateObject(wrappedValue: GameSession(diagnostics: diagnostics))
+        _updater = StateObject(wrappedValue: ReleaseUpdater(diagnostics: diagnostics))
+    }
 
     private var busy: Bool { session.operation != nil || updater.isInstalling }
     private var runtimeTransfer: Bool {
@@ -626,23 +772,31 @@ private struct LauncherView: View {
             VStack(alignment: .leading, spacing: 16) {
                 account
                 Divider()
-                if needsSetup || showSetup {
-                    setup
-                } else {
-                    graphics
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if showSettings {
+                            settings
+                        } else if session.downloadingGame, !session.qrRows.isEmpty {
+                            downloadQR
+                        } else {
+                            graphics
+                        }
+                        notices
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 4)
+                }
+                if !showSettings {
                     Divider()
                     play
                 }
-
-                notices
-                Spacer(minLength: 0)
                 Divider()
                 footer
             }
-            .frame(width: 465)
+            .frame(width: controlsWidth)
         }
         .padding(24)
-        .frame(minHeight: 466)
+        .frame(width: 895, height: 560)
         .background { LauncherGradient().ignoresSafeArea() }
         .preferredColorScheme(.dark)
         .onAppear {
@@ -657,11 +811,16 @@ private struct LauncherView: View {
         .onChange(of: session.conflict != nil && session.operation == nil) { _, visible in
             showConflict = visible
         }
-        .sheet(isPresented: Binding(get: { !session.qrRows.isEmpty }, set: { _ in })) {
+        .onChange(of: session.downloadingGame) { _, downloading in
+            if downloading { openSetup() }
+        }
+        .sheet(isPresented: Binding(get: { !session.downloadingGame && !session.qrRows.isEmpty }, set: { _ in })) {
             VStack(spacing: 16) {
                 Text("Sign In with Steam").font(.title2.weight(.semibold))
                 Text("Scan this code with the Steam mobile app and approve sign-in.")
                     .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 320)
                 SteamQR(rows: session.qrRows).frame(width: 228, height: 228)
                 Button("Cancel", action: session.stop).keyboardShortcut(.cancelAction)
             }
@@ -702,33 +861,13 @@ private struct LauncherView: View {
 
     private var graphics: some View {
         VStack(alignment: .leading, spacing: 13) {
-            HStack {
-                Text("Graphics").font(.title2.weight(.semibold))
-                Spacer()
-                Toggle("Metal HUD", isOn: $showHUD)
-                    .toggleStyle(.checkbox)
-                    .help("Show the Metal performance HUD during the next game launch.")
-                Button("Setup…") { showSetup = true }
-            }
+            Text("Graphics").font(.title2.weight(.semibold))
             HStack(spacing: 16) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Resolution").foregroundStyle(.secondary)
-                    Picker("Resolution", selection: $resolution) {
-                        ForEach(GameResolution.allCases) { option in Text(option.name).tag(option) }
-                    }
-                    .labelsHidden()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Display mode").foregroundStyle(.secondary)
-                    Picker("Display mode", selection: $displayMode) {
-                        ForEach(DisplayPreset.allCases) { option in Text(option.name).tag(option) }
-                    }
-                    .labelsHidden()
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                LauncherPicker(title: "Resolution", options: GameResolution.allCases,
+                               selection: $resolution, name: \.name)
+                LauncherPicker(title: "Display mode", options: DisplayPreset.allCases,
+                               selection: $displayMode, name: \.name)
             }
-            .controlSize(.large)
             .help("Applies the next time Megabonk starts.")
         }
     }
@@ -739,6 +878,13 @@ private struct LauncherView: View {
                 Text(session.phase == "playing" ? "Megabonk is running." : "Starting Megabonk…")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+            } else if needsSetup {
+                Button(action: openSetup) {
+                    Label("Set Up Megabonk", systemImage: "gearshape")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 31)
+                }
+                .buttonStyle(PlayButtonStyle())
             } else {
                 Button {
                     session.play(graphics: LaunchGraphics(display: displayMode, resolution: resolution, hud: showHUD))
@@ -747,8 +893,7 @@ private struct LauncherView: View {
                         .font(.headline)
                         .frame(maxWidth: .infinity, minHeight: 31)
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
+                .buttonStyle(PlayButtonStyle())
                 .disabled(busy)
                 if session.canPlayOffline {
                     Button("Play Offline", action: session.playOffline).disabled(busy)
@@ -758,15 +903,79 @@ private struct LauncherView: View {
         .padding(.vertical, 4)
     }
 
+    private var settings: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text("Settings").font(.title2.weight(.semibold))
+                Spacer()
+                Button("Done") { showSettings = false }
+            }
+            settingsSection("Setup") { setup }
+            settingsSection("Graphics") {
+                HStack {
+                    Text("Metal performance HUD")
+                    Spacer()
+                    Toggle("Metal performance HUD", isOn: $showHUD)
+                        .labelsHidden()
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+                .padding(12)
+                .background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
+                .help("Show the Metal performance overlay when the game runs.")
+            }
+            settingsSection("Support") { bugReportSettings }
+        }
+    }
+
+    private func settingsSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            content()
+        }
+    }
+
+    private var bugReportSettings: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 10) {
+                Toggle("Include diagnostics", isOn: $includeDiagnostics)
+                    .toggleStyle(.checkbox)
+                Spacer()
+                Button("Report a Bug") {
+                    openURL(MacbonkBugReport.url(
+                        diagnostics: includeDiagnostics ? diagnostics.report() : nil
+                    ))
+                }
+                .buttonStyle(.bordered)
+            }
+            Text(diagnostics.report() == nil
+                 ? "No issues recorded to include."
+                 : "Includes anonymous stages and error categories for recorded issues.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(12)
+        .background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
+    }
+
+    private func openSetup() {
+        showSettings = true
+    }
+
+    private var downloadQR: some View {
+        HStack(alignment: .center, spacing: 16) {
+            SteamQR(rows: session.qrRows).frame(width: 180, height: 180)
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Approve the Steam download").font(.headline)
+                Text("Scan this code with the Steam mobile app and approve sign-in.")
+                    .foregroundStyle(.secondary)
+                Button("Cancel", action: session.stop).disabled(!session.canCancel)
+            }
+        }
+    }
+
     private var setup: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Setup").font(.title2.weight(.semibold))
-                Spacer()
-                if !needsSetup {
-                    Button("Done") { showSetup = false }
-                }
-            }
             setupCard("MetalSharp Wine", status: runtimeStatus, color: runtimeStatusColor) {
                 if runtimeTransfer {
                     location(session.runtimeInstallFolder)
@@ -798,16 +1007,23 @@ private struct LauncherView: View {
                 }
             }
             setupCard("Megabonk", status: gameStatus, color: gameStatusColor) {
-                if session.downloadingGame {
+                if session.downloadingGame, !session.qrRows.isEmpty {
+                    downloadQR
+                } else if session.downloadingGame {
                     let progress = session.phase == "installing" ? nil : session.downloadProgress
                     transferProgress(value: progress, label: "Megabonk", detail: gameTransferDetail)
                 } else if session.game == nil {
+                    Text(session.steamUsername == nil
+                         ? "Sign in to Steam to start the download."
+                         : "Downloads use your saved Steam sign-in.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                     HStack {
                         Button("Download Megabonk", action: session.download).disabled(busy)
                         Link("Steam Store", destination: URL(string: "https://store.steampowered.com/app/3405340/")!)
                     }
-                } else {
-                    Text(session.runtime == nil ? "Ready to play once MetalSharp Wine is installed." : "Ready to play.")
+                } else if session.runtime == nil {
+                    Text("Ready to play once MetalSharp Wine is installed.")
                         .foregroundStyle(.secondary)
                 }
             }
@@ -881,7 +1097,7 @@ private struct LauncherView: View {
         if let progress = session.downloadProgress {
             return progress.formatted(.percent.precision(.fractionLength(0))) + " downloaded"
         }
-        return "Waiting for Steam QR sign-in…"
+        return session.downloadPrompt
     }
 
     private var notices: some View {
@@ -944,6 +1160,18 @@ private struct LauncherView: View {
                 footerButton("Sign In with Steam", icon: "qrcode", action: session.signIn)
                     .disabled(busy)
             }
+            footerDivider
+            Button {
+                showSettings.toggle()
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 16, weight: .medium))
+                    .frame(width: 42, height: 42)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Settings")
+            .help("Settings")
         }
         .frame(height: 42)
         .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
@@ -962,7 +1190,7 @@ private struct LauncherView: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .frame(width: title == "Check for Updates" ? 231 : nil)
+        .frame(width: title == "Check for Updates" ? 190 : nil)
     }
 
     private func migrateDisplaySettings() {
@@ -978,6 +1206,77 @@ private struct LauncherView: View {
 
     private static func byteCount(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: bytes, countStyle: .decimal)
+    }
+}
+
+private struct LauncherPicker<Option: Identifiable & Equatable>: View {
+    let title: String
+    let options: [Option]
+    @Binding var selection: Option
+    let name: KeyPath<Option, String>
+    @State private var isOpen = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).foregroundStyle(.secondary)
+            Button {
+                isOpen.toggle()
+            } label: {
+                HStack {
+                    Text(selection[keyPath: name])
+                    Spacer()
+                    Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 38)
+                .frame(maxWidth: .infinity)
+                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.12)) }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(selection[keyPath: name])
+            .popover(isPresented: $isOpen, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(options) { option in
+                        Button {
+                            selection = option
+                            isOpen = false
+                        } label: {
+                            HStack {
+                                Image(systemName: "checkmark").opacity(selection == option ? 1 : 0)
+                                Text(option[keyPath: name])
+                                Spacer(minLength: 0)
+                            }
+                            .padding(.horizontal, 8)
+                            .frame(minHeight: 30)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityAddTraits(selection == option ? .isSelected : [])
+                    }
+                }
+                .padding(8)
+                .frame(minWidth: 180)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct PlayButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .frame(height: 44)
+            .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.55))
+            .background(
+                isEnabled ? Color.blue.opacity(configuration.isPressed ? 0.72 : 1) : .white.opacity(0.09),
+                in: RoundedRectangle(cornerRadius: 10)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 10))
     }
 }
 

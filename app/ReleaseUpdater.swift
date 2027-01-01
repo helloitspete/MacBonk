@@ -194,11 +194,18 @@ final class ReleaseUpdater: ObservableObject {
     @Published private(set) var message: String?
     @Published private(set) var failed = false
     private var checkedOnLaunch = false
+    private let diagnostics: LauncherDiagnostics
+
+    init(diagnostics: LauncherDiagnostics) {
+        self.diagnostics = diagnostics
+    }
 
     func checkOnLaunch() {
         guard !checkedOnLaunch else { return }
         checkedOnLaunch = true
         if CommandLine.arguments.contains("--macbonk-update-failed") {
+            diagnostics.begin(.launcherUpdate, at: .updateRelaunch)
+            diagnostics.record(.updateRelaunch, for: .launcherUpdate)
             failed = true
             message = "The update couldn’t be installed. Macbonk reopened the previous version."
         } else {
@@ -209,6 +216,7 @@ final class ReleaseUpdater: ObservableObject {
     func check(manual: Bool = true) {
         guard !isChecking, !isInstalling else { return }
         isChecking = true
+        diagnostics.begin(.launcherUpdateCheck, at: .githubRelease)
         failed = false
         if manual { message = "Checking GitHub…" }
         let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -219,6 +227,7 @@ final class ReleaseUpdater: ObservableObject {
                 message = release.map { "Macbonk \($0.version) is available." }
                     ?? (manual ? "Macbonk is up to date." : nil)
             } catch {
+                diagnostics.record(error is URLError ? .githubConnection : .githubRelease, for: .launcherUpdateCheck)
                 failed = true
                 message = updateMessage(error)
             }
@@ -228,6 +237,7 @@ final class ReleaseUpdater: ObservableObject {
     func install() {
         guard let release, !isInstalling, !isChecking else { return }
         isInstalling = true
+        diagnostics.begin(.launcherUpdate, at: .updateDownload)
         failed = false
         message = "Downloading and verifying Macbonk \(release.version)…"
         let installed = Bundle.main.bundleURL.resolvingSymlinksInPath()
@@ -237,6 +247,7 @@ final class ReleaseUpdater: ObservableObject {
                     try await ReleaseDownload.prepare(release, replacing: installed)
                 }.value
                 let helper = Process()
+                diagnostics.stage(.updateRelaunch, for: .launcherUpdate)
                 helper.executableURL = installed.appending(path: "Contents/MacOS/MacbonkUpdater")
                 helper.arguments = [String(ProcessInfo.processInfo.processIdentifier), installed.path, stage.path]
                 do {
@@ -247,6 +258,15 @@ final class ReleaseUpdater: ObservableObject {
                 }
                 NSApplication.shared.terminate(nil)
             } catch {
+                let problem: LauncherDiagnostics.Problem = switch error {
+                case UpdateError.archive: .updateArchive
+                case UpdateError.location: .updateLocation
+                case UpdateError.bundle: .updateBundle
+                case UpdateError.helper: .helperStart
+                case is URLError: .githubConnection
+                default: .helperFailed
+                }
+                diagnostics.record(problem, for: .launcherUpdate)
                 isInstalling = false
                 failed = true
                 message = updateMessage(error)

@@ -65,7 +65,7 @@ try
     CloudAccount account;
     if (operation == "login")
     {
-        stage = "qr";
+        SetStage("qr");
         var signIn = await client.Authentication.BeginAuthSessionViaQRAsync(new AuthSessionDetails
         {
             DeviceFriendlyName = "Macbonk Steam Cloud",
@@ -93,13 +93,13 @@ try
     }
     else
     {
-        stage = "reading session";
+        SetStage("reading session");
         var input = await Console.In.ReadLineAsync(cancellation);
         account = input == null ? throw new CloudError("cloud:sign-in-required")
             : JsonSerializer.Deserialize<CloudAccount>(input) ?? throw new CloudError("cloud:sign-in-required");
     }
     Console.WriteLine("cloud:authorized");
-    stage = "login";
+    SetStage("login");
     user.LogOn(new SteamUser.LogOnDetails
     {
         Username = account.Username,
@@ -122,7 +122,7 @@ try
     var legacyDirectory = Path.Combine(args[1], legacyOfflineSlot);
     if (!Directory.Exists(directory) && Directory.Exists(legacyDirectory)) directory = legacyDirectory;
 
-    stage = "file list";
+    SetStage("file list");
     var list = await LatestFiles();
     const string cloudRoot = "%WinAppDataLocalLow%Ved/Megabonk/Saves/CloudDir/";
     var expectedPaths = saveNames.ToDictionary(name => cloudRoot + accountId + "/" + name, name => name);
@@ -186,14 +186,14 @@ try
     if (operation == "pull")
     {
         if (cloudSnapshot == null) throw new CloudError("cloud:incomplete-cloud");
-        stage = "download";
+        SetStage("download");
         var snapshot = new Dictionary<string, byte[]>();
         foreach (var (name, remote) in saves)
             snapshot.Add(name, await Download(remote.RemoteName, remote.File));
         if ((await LatestFiles()).current_change_number != list.current_change_number)
             throw new CloudError("cloud:changed");
 
-        stage = "local import";
+        SetStage("local import");
         Directory.CreateDirectory(args[1]);
         var staging = Directory.CreateDirectory(Path.Combine(args[1], $".macbonk-saves-{Guid.NewGuid():N}"));
         try
@@ -231,7 +231,7 @@ try
         }
         if (saves.Count != 0)
         {
-            stage = "cloud backup";
+            SetStage("cloud backup");
             var remoteSnapshot = new Dictionary<string, byte[]>();
             foreach (var (name, remote) in saves)
                 remoteSnapshot.Add(name, await Download(remote.RemoteName, remote.File));
@@ -241,7 +241,7 @@ try
                 File.WriteAllBytes(Path.Combine(backup.FullName, name), data);
         }
 
-        stage = "upload";
+        SetStage("upload");
         var begin = new CCloud_BeginAppUploadBatch_Request { appid = appId, machine_name = "Macbonk" };
         begin.files_to_upload.AddRange(changes.Keys);
         var batch = await cloud.BeginAppUploadBatch(begin).ToTask().WaitAsync(cancellation);
@@ -264,7 +264,7 @@ try
             }).ToTask().WaitAsync(TimeSpan.FromSeconds(12));
             if (completed && done.Result != EResult.OK) throw new CloudError("cloud:upload-failed");
         }
-        stage = "upload verification";
+        SetStage("upload verification");
         for (var attempt = 0; attempt < 3; attempt++)
         {
             var refreshed = await LatestFiles();
@@ -292,6 +292,12 @@ finally
     await timeout.CancelAsync();
     try { await callbackLoop; }
     catch (OperationCanceledException) { }
+}
+
+void SetStage(string next)
+{
+    stage = next;
+    Console.WriteLine("session-stage:" + next);
 }
 
 async Task<CCloud_GetAppFileChangelist_Response> LatestFiles()

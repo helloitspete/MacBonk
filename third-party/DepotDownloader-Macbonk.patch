@@ -1,0 +1,186 @@
+--- a/global.json
++++ b/global.json
+@@ -1,6 +1,6 @@
+ {
+   "sdk": {
+-    "version": "9.0.100",
+-    "rollForward": "latestMinor"
++    "version": "10.0.100",
++    "rollForward": "latestFeature"
+   }
+ }
+--- a/DepotDownloader/DepotDownloader.csproj
++++ b/DepotDownloader/DepotDownloader.csproj
+@@ -1,7 +1,7 @@
+ ﻿<Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup>
+     <OutputType>Exe</OutputType>
+-    <TargetFramework>net9.0</TargetFramework>
++    <TargetFramework>net10.0</TargetFramework>
+     <EnforceCodeStyleInBuild>true</EnforceCodeStyleInBuild>
+     <RollForward>LatestMajor</RollForward>
+     <Version>3.4.0</Version>
+--- a/DepotDownloader/Program.cs
++++ b/DepotDownloader/Program.cs
+@@ -9,6 +9,7 @@
+ using System.Reflection;
+ using System.Runtime.InteropServices;
+ using System.Text.RegularExpressions;
++using System.Text.Json;
+ using System.Threading.Tasks;
+ using SteamKit2;
+ using SteamKit2.CDN;
+@@ -18,6 +19,8 @@
+     class Program
+     {
+         private static bool[] consumedArgs;
++        private static string macbonkSessionToken;
++        private sealed record MacbonkSession(string Username, string Token);
+
+         static async Task<int> Main(string[] args)
+         {
+@@ -69,6 +72,30 @@
+             ContentDownloader.Config.RememberPassword = HasParameter(args, "-remember-password");
+             ContentDownloader.Config.UseQrCode = HasParameter(args, "-qr");
+             ContentDownloader.Config.SkipAppConfirmation = HasParameter(args, "-no-mobile");
++
++            if (HasParameter(args, "-macbonk-session-stdin"))
++            {
++                if (!Console.IsInputRedirected || username != null || password != null
++                    || ContentDownloader.Config.UseQrCode || ContentDownloader.Config.RememberPassword)
++                    return 1;
++
++                MacbonkSession session;
++                try
++                {
++                    var input = Console.ReadLine();
++                    session = input == null ? null : JsonSerializer.Deserialize<MacbonkSession>(input);
++                }
++                catch (JsonException)
++                {
++                    session = null;
++                }
++
++                if (string.IsNullOrWhiteSpace(session?.Username) || string.IsNullOrWhiteSpace(session.Token))
++                    return 77;
++
++                username = session.Username;
++                macbonkSessionToken = session.Token;
++            }
+
+             if (username == null)
+             {
+@@ -335,7 +362,7 @@
+                 else
+                 {
+                     Console.WriteLine("Error: InitializeSteam failed");
+-                    return 1;
++                    return macbonkSessionToken != null && ContentDownloader.SessionRejected ? 77 : 1;
+                 }
+
+                 #endregion
+@@ -346,7 +373,7 @@
+
+         static bool InitializeSteam(string username, string password)
+         {
+-            if (!ContentDownloader.Config.UseQrCode)
++            if (!ContentDownloader.Config.UseQrCode && macbonkSessionToken == null)
+             {
+                 if (username != null && password == null && (!ContentDownloader.Config.RememberPassword || !AccountSettingsStore.Instance.LoginTokens.ContainsKey(username)))
+                 {
+@@ -392,7 +419,7 @@
+                 }
+             }
+
+-            return ContentDownloader.InitializeSteam3(username, password);
++            return ContentDownloader.InitializeSteam3(username, password, macbonkSessionToken);
+         }
+
+         static int IndexOfParam(string[] args, string param)
+--- a/DepotDownloader/ContentDownloader.cs
++++ b/DepotDownloader/ContentDownloader.cs
+@@ -296,11 +296,13 @@
+             return info["name"].AsString();
+         }
+
+-        public static bool InitializeSteam3(string username, string password)
+-        {
+-            string loginToken = null;
+-
+-            if (username != null && Config.RememberPassword)
++        public static bool SessionRejected => steam3?.SessionRejected == true;
++
++        public static bool InitializeSteam3(string username, string password, string sessionToken = null)
++        {
++            string loginToken = sessionToken;
++
++            if (loginToken == null && username != null && Config.RememberPassword)
+             {
+                 _ = AccountSettingsStore.Instance.LoginTokens.TryGetValue(username, out loginToken);
+             }
+@@ -310,10 +312,11 @@
+                 {
+                     Username = username,
+                     Password = loginToken == null ? password : null,
+-                    ShouldRememberPassword = Config.RememberPassword,
++                    ShouldRememberPassword = sessionToken != null || Config.RememberPassword,
+                     AccessToken = loginToken,
+                     LoginID = Config.LoginID ?? 0x534B32, // "SK2"
+-                }
++                },
++                usesMacbonkSession: sessionToken != null
+             );
+
+             if (!steam3.WaitForCredentials())
+--- a/DepotDownloader/Steam3Session.cs
++++ b/DepotDownloader/Steam3Session.cs
+@@ -19,6 +19,8 @@
+     class Steam3Session
+     {
+         public bool IsLoggedOn { get; private set; }
++        public bool SessionRejected { get; private set; }
++        private readonly bool usesMacbonkSession;
+
+         public ReadOnlyCollection<SteamApps.LicenseListCallback.License> Licenses
+         {
+@@ -57,8 +59,9 @@
+         // input
+         readonly SteamUser.LogOnDetails logonDetails;
+
+-        public Steam3Session(SteamUser.LogOnDetails details)
+-        {
++        public Steam3Session(SteamUser.LogOnDetails details, bool usesMacbonkSession = false)
++        {
++            this.usesMacbonkSession = usesMacbonkSession;
+             this.logonDetails = details;
+             this.authenticatedUser = details.Username != null || ContentDownloader.Config.UseQrCode;
+
+@@ -430,7 +433,11 @@
+             }
+             else
+             {
+-                if (logonDetails.Username != null)
++                if (usesMacbonkSession)
++                {
++                    Console.WriteLine("Logging in with the saved Macbonk session.");
++                }
++                else if (logonDetails.Username != null)
+                 {
+                     Console.WriteLine("Logging '{0}' into Steam3...", logonDetails.Username);
+                 }
+@@ -598,6 +605,15 @@
+                 or EResult.Expired
+                 or EResult.Revoked;
+
++            if (usesMacbonkSession && (isSteamGuard || is2FA || loggedOn.Result is
++                EResult.InvalidPassword or EResult.InvalidSignature or EResult.AccessDenied
++                or EResult.Expired or EResult.Revoked))
++            {
++                SessionRejected = true;
++                Abort(false);
++                return;
++            }
++
+             if (isSteamGuard || is2FA || isAccessToken)
+             {
+                 bExpectingDisconnectRemote = true;
