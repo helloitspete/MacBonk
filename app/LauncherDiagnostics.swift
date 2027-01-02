@@ -144,7 +144,7 @@ final class LauncherDiagnostics: ObservableObject {
             case .cloudUnavailable: "Steam Cloud was unavailable"
             case .localSaveInvalid: "The local save was incomplete or could not be read"
             case .remoteSaveInvalid: "The Steam Cloud save was incomplete or unsupported"
-            case .cloudChanged: "The Steam Cloud save changed during transfer"
+            case .cloudChanged: "The local save or Steam Cloud revision changed during transfer"
             case .saveIntegrity: "The downloaded save failed integrity checks"
             case .uploadFailed: "The Steam Cloud upload failed"
             case .uploadUnverified: "Could not verify the Steam Cloud upload"

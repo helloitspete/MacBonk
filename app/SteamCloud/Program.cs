@@ -129,20 +129,25 @@ try
     var list = await LatestFiles();
     const string cloudRoot = "%WinAppDataLocalLow%Ved/Megabonk/Saves/CloudDir/";
     var expectedPaths = saveNames.ToDictionary(name => cloudRoot + accountId + "/" + name, name => name);
-    var saves = new Dictionary<string, (CCloud_AppFileInfo File, string RemoteName)>();
-    foreach (var file in list.files)
+    Dictionary<string, (CCloud_AppFileInfo File, string RemoteName)> ReadSaves(CCloud_GetAppFileChangelist_Response list)
     {
-        if (file.persist_state != ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted) continue;
-        var fullPath = RemotePath(list, file);
-        if (fullPath != null && expectedPaths.TryGetValue(fullPath, out var shortName))
-            if (file.sha_file.Length != 20 || !saves.TryAdd(shortName, (file, fullPath)))
-                throw new CloudError("cloud:unsupported-file");
+        var saves = new Dictionary<string, (CCloud_AppFileInfo File, string RemoteName)>();
+        foreach (var file in list.files)
+        {
+            if (file.persist_state != ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted) continue;
+            var fullPath = RemotePath(list, file);
+            if (fullPath != null && expectedPaths.TryGetValue(fullPath, out var shortName))
+                if (file.sha_file.Length != 20 || !saves.TryAdd(shortName, (file, fullPath)))
+                    throw new CloudError("cloud:unsupported-file");
+        }
+        if (saves.Count != 0 && saves.Count != saveNames.Length) throw new CloudError("cloud:incomplete-cloud");
+        if (saves.Count == 0 && list.files.Any(file =>
+            file.persist_state == ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted
+            && saveNames.Contains(file.file_name.Replace('\\', '/').Split('/').Last())))
+            throw new CloudError("cloud:unsupported-file");
+        return saves;
     }
-    if (saves.Count != 0 && saves.Count != saveNames.Length) throw new CloudError("cloud:incomplete-cloud");
-    if (saves.Count == 0 && list.files.Any(file =>
-        file.persist_state == ECloudStoragePersistState.k_ECloudStoragePersistStatePersisted
-        && saveNames.Contains(file.file_name.Replace('\\', '/').Split('/').Last())))
-        throw new CloudError("cloud:unsupported-file");
+    var saves = ReadSaves(list);
 
     var local = CloudSync.ReadLocal(directory, saveNames, sizeLimit);
     string? Fingerprint(Dictionary<string, byte[]> data) => data.Count == 0 ? null :
@@ -233,7 +238,18 @@ try
         var completed = false;
         try
         {
-            if ((await LatestFiles()).current_change_number != list.current_change_number)
+            // Starting our own batch can reserve a new app revision before any file is sent.
+            var beforeUpload = await LatestFiles();
+            var revision = beforeUpload.current_change_number;
+            if (revision != list.current_change_number &&
+                (batch.Body.app_change_number == 0 || revision != batch.Body.app_change_number))
+                throw new CloudError("cloud:changed");
+
+            // A matching batch revision alone cannot rule out a concurrent save.
+            var current = ReadSaves(beforeUpload);
+            if (current.Count != saves.Count || saves.Any(entry =>
+                !current.TryGetValue(entry.Key, out var file) ||
+                !file.File.sha_file.AsSpan().SequenceEqual(entry.Value.File.sha_file)))
                 throw new CloudError("cloud:changed");
             foreach (var (name, change) in changes)
             {
@@ -395,7 +411,7 @@ async Task Upload(string name, byte[] data, uint platforms, ulong batchId)
                 throw new CloudError("cloud:unsupported-file");
             using var request = new HttpRequestMessage(HttpMethod.Put, SignedUrl(block.url_host, block.url_path))
             {
-                Content = block.explicit_body_data.Length > 0
+                Content = block.explicit_body_data is { Length: > 0 }
                     ? new ByteArrayContent(block.explicit_body_data)
                     : new ByteArrayContent(data, (int)block.block_offset, (int)block.block_length),
             };

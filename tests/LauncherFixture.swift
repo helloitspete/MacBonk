@@ -92,6 +92,11 @@ private extension GameSession {
             precondition((steamUsername == sentinel) == !reject)
             precondition(diagnostics.report()!.contains(reject ? "KEYCHAIN_WRITE" : "STEAM_SIGN_IN_SHUTDOWN"))
         }
+        begin("cloud-push")
+        receiveHelperLine("cloud:changed")
+        end()
+        precondition(syncStatus == "No completed sync yet" && lastSync == nil)
+        precondition(syncIssue?.contains("Re-sync") == true && gameMessage == nil)
         begin("cloud-sync")
         SteamCloudKeychain.denied = true
         receiveHelperLine("cloud:snapshot:" + Data("\"test\"".utf8).base64EncodedString())
@@ -190,7 +195,7 @@ private extension GameSession {
             precondition(session.runtime == nil && (session.lastSync != nil) == downloaded)
             precondition(syncCount() == (downloaded ? 1 : 0))
         }
-        for scenario in ["success", "offline", "empty"] {
+        for scenario in ["success", "offline", "empty", "success"] {
             try scenario.write(to: tmp.appending(path: "scenario"), atomically: true, encoding: .utf8)
             let session = GameSession(diagnostics: LauncherDiagnostics())
             let previous = session.lastSync!
@@ -198,7 +203,8 @@ private extension GameSession {
             session.syncOnStartup()
             precondition(session.runtime == nil && session.syncStatus == "Syncing…")
             try await waitForIdle(session)
-            precondition(session.syncStatus.hasPrefix("Last sync "))
+            precondition(session.syncStatus.hasPrefix("Last sync ") && session.gameMessage == nil)
+            precondition((session.syncIssue != nil) == (scenario == "offline"))
             if scenario == "success" {
                 precondition(session.lastSync! > previous)
             } else {

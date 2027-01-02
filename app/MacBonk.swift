@@ -229,6 +229,7 @@ private final class GameSession: ObservableObject {
 
     var steamUsername: String? { cloudAccount?.Username }
     var lastSync: Date? { cloudAccount?.LastSync }
+    @Published private(set) var syncIssue: String?
     var syncing: Bool {
         operation == "cloud-sync" || operation == "cloud-pull" || operation == "cloud-push"
     }
@@ -422,6 +423,7 @@ private final class GameSession: ObservableObject {
             return
         }
         cloudAccount = nil
+        syncIssue = nil
         downloadError = nil
         conflict = nil
         queuedPlay = nil
@@ -489,12 +491,18 @@ private final class GameSession: ObservableObject {
     private func start(_ action: String, arguments: [String], environment: [String: String] = [:],
                        credentials: SteamCloudAccount? = nil) {
         guard process == nil, let activity = LauncherDiagnostics.Activity(sessionAction: action) else { return }
+        if activity == .cloudSync || action == "cloud-login" { syncIssue = nil }
         messageForRuntime = action == "install-runtime" || action == "display-modes"
         diagnostics.begin(activity)
         if action == "download" || action == "cloud-login" { downloadError = nil }
         guard let helper = Bundle.main.url(forResource: "session", withExtension: nil) else {
             diagnostics.record(.helperStart, for: activity)
-            message = "Macbonk couldn’t find the helper for this action."
+            if activity == .cloudSync {
+                syncIssue = "Macbonk couldn’t find the Steam Cloud helper."
+                message = ""
+            } else {
+                message = "Macbonk couldn’t find the helper for this action."
+            }
             return
         }
         let gameTransfer = action == "download" || action == "update-game"
@@ -569,7 +577,8 @@ private final class GameSession: ObservableObject {
             diagnostics.record(.helperStart, for: activity)
             try? files.removeItem(at: directory)
             phase = ""
-            message = error.localizedDescription
+            if activity == .cloudSync { syncIssue = "Macbonk couldn’t start the Steam Cloud helper." }
+            else { message = error.localizedDescription }
         }
     }
 
@@ -757,8 +766,8 @@ private final class GameSession: ObservableObject {
             if phase == "invalid-runtime" {
                 runtime = nil
                 message = ""
-            } else if action.hasPrefix("cloud-"), action != "cloud-login", phase != "cancelled" {
-                message = cloudMessage()
+            } else if action.hasPrefix("cloud-"), action != "cloud-login" {
+                message = ""
             } else if accessDenied {
                 message = "This Steam account couldn’t access Megabonk. Buy it on Steam or scan again with an account that owns it."
             } else if failed && phase != "cancelled" {
@@ -839,6 +848,14 @@ private final class GameSession: ObservableObject {
                 else if game != nil { syncProgress() }
             }
         } else if action.hasPrefix("cloud-") {
+            syncIssue = nil
+            if phase == "cleanup-failed" {
+                syncIssue = message
+                message = ""
+            } else if phase != "cancelled" && cloudResult != "cloud:conflict" && cloudResult != "cloud:no-save" {
+                if !completed { syncIssue = cloudMessage() }
+                else if readSnapshot == nil { syncIssue = "Macbonk couldn’t verify the sync. Try Re-sync." }
+            }
             if cloudResult == "cloud:sign-in-required" {
                 cloudAccount = nil
                 if !SteamCloudKeychain.remove() { diagnostics.record(.keychain, for: .cloudSync) }
@@ -849,7 +866,7 @@ private final class GameSession: ObservableObject {
                 else {
                     diagnostics.stage(.keychain, for: .cloudSync)
                     diagnostics.record(.keychain, for: .cloudSync)
-                    message = "Progress synced. Macbonk couldn’t update the sync record in Keychain."
+                    syncIssue = "Progress synced. Macbonk couldn’t update the sync record in Keychain."
                 }
             }
             if completed, !cancelling, let queuedPlay {
@@ -882,7 +899,7 @@ private final class GameSession: ObservableObject {
         case "cloud:up-to-date": "The local and Steam Cloud saves already match."
         case "cloud:no-save": "Steam Cloud didn’t return a complete Megabonk save for this account."
         case "cloud:no-local-save": "Play Megabonk in Macbonk to create a complete local save."
-        case "cloud:changed": "Steam Cloud changed during the transfer. Check the other device and try again."
+        case "cloud:changed": "The local or Steam save changed. Re-sync to review both copies."
         case "cloud:upload-failed": "The upload did not finish. Check your Steam Cloud save before playing on another device."
         case "cloud:upload-unverified": "Steam accepted the upload, but Macbonk couldn’t verify the new cloud files."
         default:
@@ -1060,8 +1077,21 @@ private struct LauncherView: View {
                 }
                 .accessibilityElement(children: .combine)
                 .accessibilityLabel("Signed in as \(username)")
-                Text(session.syncStatus)
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if session.steamUsername != nil || session.syncIssue != nil {
+                HStack(spacing: 5) {
+                    Text(session.steamUsername == nil ? "Sign in to sync" : session.syncStatus)
+                        .foregroundStyle(.secondary)
+                    if let issue = session.syncIssue {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .foregroundStyle(.orange)
+                            .contentShape(Rectangle())
+                            .help(issue)
+                            .accessibilityLabel("Steam Cloud sync issue")
+                            .accessibilityValue(issue)
+                    }
+                }
+                .font(.system(size: 11))
             }
             Text(versionLine).font(.system(size: 11)).foregroundStyle(.secondary)
                 .lineLimit(1).minimumScaleFactor(0.85)

@@ -26,7 +26,7 @@ try {
     if (mode == "short") await ReadBounded(new MemoryStream([1]), 2);
     if (mode == "long") await ReadBounded(new MemoryStream([1,2]), 1);
 ''' + between('    var directory =','        var batch =') + '''
-        var batch = new { Body = new { batch_id = 1UL } };
+        var batch = new { Body = new { batch_id = 1UL, app_change_number = 1UL } };
 ''' + between('        var completed = false;', '            var done =') + '''
             if (completed && mode == "commit") throw new CloudError("cloud:upload-failed");
 ''' + between('        }\n        SetStage("upload verification")','finally\n{\n    user.LogOff') + between('void SetStage','async Task<CCloud_Get') + between('static void Emit','async Task<byte[]> Download') + between('async Task<byte[]> ReadBounded','async Task Upload') + '''
@@ -34,6 +34,8 @@ Task<CCloud_GetAppFileChangelist_Response> LatestFiles()
 {
     reads++;
     var list = new CCloud_GetAppFileChangelist_Response();
+    if (mode.StartsWith("batch") && reads>1) list.current_change_number=1;
+    if (mode=="batch-edit" && reads==2) fakeFiles["stats.json"] = [99];
     if (mode=="race" && reads>1) list.current_change_number=2;
     if (mode=="mixed" && reads>=3) fakeFiles["stats.json"] = [99];
     list.path_prefixes.Add("%WinAppDataLocalLow%Ved/Megabonk/Saves/CloudDir/"+(mode=="foreign"?"other":accountId)+"/");
@@ -49,6 +51,7 @@ Task<byte[]> Download(string path,CCloud_AppFileInfo file)
 }
 Task Upload(string path,byte[] bytes,uint platforms,ulong batchId)
 {
+    if(mode is "batch-edit" or "race") throw new Exception("unexpected upload");
     if(mode=="partial" && path.EndsWith("stats.json")) throw new CloudError("cloud:upload-failed");
     fakeFiles[Path.GetFileName(path)]=bytes;
     File.WriteAllBytes("remote/"+Path.GetFileName(path),bytes);
@@ -102,6 +105,9 @@ run(a,b[:1],'incomplete-cloud')
 run(a,b,'unsupported-file',mode='foreign')
 for mode in ['race','localrace']: run(a,b,'changed',a,mode)
 run(b,a,'changed',a,'race')
+run(b,a,'exported',mode='batch',op='push',confirm=(b,a))
+run(b,[],'exported',mode='batch',op='push',confirm=(b,[]))
+run(b,a,'changed',mode='batch-edit',op='push',confirm=(b,a))
 run(['b','1'],a,'upload-unverified',a,'mixed')
 for mode in ['partial','commit']: run(b,a,'upload-failed',a,mode)
 for mode in ['short','long']: run([],[],'integrity-failed',mode=mode)
