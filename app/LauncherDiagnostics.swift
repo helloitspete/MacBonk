@@ -12,6 +12,7 @@ final class LauncherDiagnostics: ObservableObject {
         case launcherUpdateCheck = "Macbonk update check"
         case launcherUpdate = "Macbonk update install"
         case runtimeSetup = "MetalSharp Wine setup"
+        case displayModes = "Display modes"
         case gameLaunch = "Megabonk launch"
 
         init?(sessionAction: String) {
@@ -22,6 +23,7 @@ final class LauncherDiagnostics: ObservableObject {
             case "game-check": self = .gameUpdateCheck
             case "update-game": self = .gameUpdate
             case "install-runtime": self = .runtimeSetup
+            case "display-modes": self = .displayModes
             case "play": self = .gameLaunch
             default: return nil
             }

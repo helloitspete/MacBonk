@@ -73,8 +73,8 @@ dotnet publish "$root/app/SteamCloud/MacbonkCloud.csproj" --configuration Releas
 install -m 755 "$stage/cloud/MacbonkCloud" "$contents/Resources/MacbonkCloud"
 install -m 644 "$stage/cloud/SteamKit2.dll" "$contents/Resources/SteamKit2.dll"
 install -m 644 "$stage/cloud/SteamKit2-LICENSE.txt" "$contents/Resources/SteamKit2-LICENSE.txt"
-cat > "$contents/Resources/MacbonkCloud-SOURCE.txt" <<'NOTICE'
-Macbonk Cloud helper: https://github.com/helloitspete/MacBonk/tree/v0.2.6/app/SteamCloud
+cat > "$contents/Resources/MacbonkCloud-SOURCE.txt" <<NOTICE
+Macbonk Cloud helper: https://github.com/helloitspete/MacBonk/tree/v$version/app/SteamCloud
 SteamKit2 3.5.0 source: https://github.com/SteamRE/SteamKit/tree/3.5.0
 SteamKit2 is published as a separate assembly next to the helper.
 QRCoder 1.6.0 source and MIT license: https://github.com/Shane32/QRCoder/tree/v1.6.0
@@ -92,12 +92,12 @@ tar -xzf "$root/third-party/DepotDownloader-3.4.0-source.tar.gz" --strip-compone
 )
 install -m 755 "$stage/depot-output/DepotDownloader" "$contents/Resources/DepotDownloader"
 install -m 644 "$stage/depot/LICENSE" "$contents/Resources/DepotDownloader-LICENSE"
-cat > "$contents/Resources/DepotDownloader-SOURCE.txt" <<'NOTICE'
+cat > "$contents/Resources/DepotDownloader-SOURCE.txt" <<NOTICE
 DepotDownloader 3.4.0 is distributed under the GNU General Public License, version 2.
 Macbonk builds it with stdin support for handing off an authorized Steam session.
 Corresponding upstream archive, Macbonk patch, and build instructions:
-https://github.com/helloitspete/MacBonk/tree/main/third-party
-https://github.com/helloitspete/MacBonk/blob/main/scripts/package-app
+https://github.com/helloitspete/MacBonk/tree/v$version/third-party
+https://github.com/helloitspete/MacBonk/blob/v$version/scripts/package-app
 NOTICE
 if [[ -n $identity ]]; then
   codesign --force --sign "$identity" --options runtime --timestamp "$contents/MacOS/MacbonkUpdater"

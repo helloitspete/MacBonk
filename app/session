@@ -180,6 +180,14 @@ prepare_runtime() {
 }
 
 case $operation in
+  display-modes)
+    runtime=$5
+    validate_runtime "$runtime"
+    export WINEPREFIX="$location" GRAPHICS_BACKEND=dxmt
+    mkdir -p "$WINEPREFIX"
+    run "$runtime/Contents/MacOS/wine" "$(dirname "$0")/DisplayMode.exe" --list
+    phase finished
+    ;;
   download|update-game)
     # Keep the working directory, account.config, SteamKit state, and temporary files
     # on a disposable encrypted volume. Only game files are copied out.

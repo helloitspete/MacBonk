@@ -37,3 +37,31 @@ if MACBONK_RESOLUTION=invalid "$launcher" play 2>/dev/null; then exit 1; fi
 touch "$tmp/prefix"
 if "$launcher" play 2>/dev/null; then exit 1; fi
 echo 'Missing game, invalid display, resolution and prefix passed'
+
+# Stand in for Wine so we can verify Unity arguments without touching a game.
+clang -arch arm64 -x c -o "$wine" - <<'C'
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[2], "--native")) puts("1800x1134");
+    else if (argc == 4 && strstr(argv[1], "DisplayMode.exe")) puts("7");
+    else for (int i = 1; i < argc; ++i) printf("%s ", argv[i]);
+    return 0;
+}
+C
+export MACBONK_PREFIX="$tmp/test-prefix"
+config="$MACBONK_PREFIX/drive_c/users/$(id -un)/AppData/LocalLow/Ved/Megabonk/Saves/LocalDir/config.json"
+mkdir -p "$(dirname "$config")"
+touch "$MACBONK_PREFIX/system.reg"
+for display in fullscreen windowed; do
+  native=y
+  [[ $display != fullscreen ]] || native=n
+  printf '"UseNotchArea"="y"\n"NativeFullscreen"="%s"\n"Decorated"="%s"\n' "$native" "$native" > "$MACBONK_PREFIX/user.reg"
+  echo '{"settingsVersion":2,"cfVideoSettings":{"target_monitor":0,"resolution":1,"fullscreen_mode":1}}' > "$config"
+  export MACBONK_DISPLAY=$display
+  [[ $(MACBONK_RESOLUTION=1440x900 "$launcher" play) == *'-screen-width 1440 -screen-height 900 '* ]]
+  [[ $(plutil -extract cfVideoSettings.resolution raw "$config") == 7 ]]
+  [[ $(MACBONK_RESOLUTION=native "$launcher" play) == *'-screen-width 1800 -screen-height 1134 '* ]]
+  [[ $(MACBONK_RESOLUTION=game "$launcher" play) != *'-screen-width'* ]]
+done
+echo 'Fullscreen and windowed game settings, native and explicit sizes passed'

@@ -48,12 +48,11 @@ case $display in
   *) fail 'Unknown display preset.' ;;
 esac
 resolution=${MACBONK_RESOLUTION:-game}
-if [[ $display == fullscreen ]]; then resolution=game; fi
 case $resolution in
-  game) ;;
-  720p) launch_args+=(-screen-width 1280 -screen-height 720) ;;
-  1080p) launch_args+=(-screen-width 1920 -screen-height 1080) ;;
-  *) fail 'Unknown resolution.' ;;
+  720p) resolution=1280x720 ;;
+  1080p) resolution=1920x1080 ;;
+  game|native) ;;
+  *) [[ $resolution =~ ^[1-9][0-9]{2,4}x[1-9][0-9]{2,4}$ ]] || fail 'Unknown resolution.' ;;
 esac
 hud=${MACBONK_METAL_HUD:-0}
 [[ $hud == 0 || $hud == 1 ]] || fail 'Choose 0 or 1 for the Metal HUD.'
@@ -90,31 +89,36 @@ if ! grep -Fq '"UseNotchArea"="y"' "$WINEPREFIX/user.reg" ||
   wait "$waiter"
 fi
 
+query="$(dirname "$0")/DisplayMode.exe"
+size_args=()
+if [[ $resolution == native ]]; then
+  resolution=$("$wine" "$query" --native | tr -d '\r') || fail 'Could not read the native display size.'
+  [[ $resolution =~ ^[1-9][0-9]{2,4}x[1-9][0-9]{2,4}$ ]] || fail 'Invalid native display size.'
+fi
+if [[ $resolution != game ]]; then
+  size_args=("${resolution%x*}" "${resolution#*x}")
+  launch_args+=(-screen-width "${size_args[0]}" -screen-height "${size_args[1]}")
+fi
+
 # Unity reads Megabonk's stored resolution after processing command-line
 # options. Only touch the two display fields of a recognized local config.
 configure_video() (
   local config="$WINEPREFIX/drive_c/users/$(id -un)/AppData/LocalLow/Ved/Megabonk/Saves/LocalDir/config.json"
-  local query="$(dirname "$0")/DisplayMode.exe"
   [[ -f $query && -f $config && ! -L $config ]] || return 0
   local mode index current oldmode tmp
-  set --
   case $display in
     fullscreen) mode=1 ;;
-    windowed)
-      mode=3
-      case $resolution in
-        720p) set -- 1280 720 ;;
-        1080p) set -- 1920 1080 ;;
-      esac ;;
-    *) return 0 ;;
+    windowed) mode=3 ;;
+    *) [[ $resolution != game ]] || return 0 ;;
   esac
   [[ $(plutil -extract settingsVersion raw "$config") == 2 ]] || return 0
   [[ $(plutil -extract cfVideoSettings.target_monitor raw "$config") == 0 ]] || return 0
   current=$(plutil -extract cfVideoSettings.resolution raw -expect integer "$config") || return 0
   oldmode=$(plutil -extract cfVideoSettings.fullscreen_mode raw -expect integer "$config") || return 0
+  if [[ $display == game ]]; then mode=$oldmode; fi
   index=$current
-  if [[ $display == fullscreen || $# != 0 ]]; then
-    index=$("$wine" "$query" "$@" | tr -d '\r') || index=$current
+  if [[ $resolution != game ]]; then
+    index=$("$wine" "$query" "${size_args[@]}" | tr -d '\r') || index=$current
   fi
   [[ $index =~ ^[0-9]+$ ]] || return 0
   [[ $oldmode != "$mode" || $current != "$index" ]] || return 0

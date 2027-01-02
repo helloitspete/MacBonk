@@ -190,6 +190,7 @@ enum ReleaseDownload {
 @MainActor
 final class ReleaseUpdater: ObservableObject {
     @Published private(set) var release: MacbonkRelease?
+    @Published private(set) var hasChecked = false
     @Published private(set) var isChecking = false
     @Published private(set) var isInstalling = false
     @Published private(set) var message: String?
@@ -225,6 +226,7 @@ final class ReleaseUpdater: ObservableObject {
             defer { isChecking = false }
             do {
                 release = try await ReleaseDownload.check(installed: installed)
+                hasChecked = true
                 message = release.map { "Macbonk \($0.version) is available." }
                     ?? (manual ? "Macbonk is up to date." : nil)
             } catch {

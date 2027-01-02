@@ -16,16 +16,37 @@ private enum DisplayPreset: String, CaseIterable, Identifiable {
     }
 }
 
-private enum GameResolution: String, CaseIterable, Identifiable {
-    case game, hd = "720p", fullHD = "1080p"
-    var id: Self { self }
+private struct GameResolution: RawRepresentable, Identifiable, Hashable {
+    let rawValue: String
+    var id: String { rawValue }
+    static let game = Self(rawValue: "game")
+    static let native = Self(rawValue: "native")
+    static let hd = Self(rawValue: "1280x720")
+    static let fullHD = Self(rawValue: "1920x1080")
+
+    init(rawValue: String) {
+        switch rawValue {
+        case "720p": self.rawValue = "1280x720"
+        case "1080p": self.rawValue = "1920x1080"
+        default: self.rawValue = rawValue
+        }
+    }
 
     var name: String {
-        switch self {
-        case .game: "Game settings"
-        case .hd: "1280 × 720"
-        case .fullHD: "1920 × 1080"
-        }
+        if self == .game { return "Game settings" }
+        if self == .native { return "Native" }
+        return rawValue.replacingOccurrences(of: "x", with: " × ")
+    }
+
+    static func options(_ sizes: [String]) -> [Self] {
+        let valid = Set(sizes.filter { $0.wholeMatch(of: /[1-9][0-9]{2,4}x[1-9][0-9]{2,4}/) != nil })
+        return [.game, .native] + valid.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { Self(rawValue: $0) }
+    }
+
+    static func displayOptions() -> [Self] {
+        let modes = CGDisplayCopyAllDisplayModes(CGMainDisplayID(), nil) as? [CGDisplayMode] ?? []
+        return options(modes.map { "\($0.width)x\($0.height)" } + [hd.rawValue, fullHD.rawValue])
     }
 }
 
@@ -147,10 +168,35 @@ private enum SteamCloudKeychain {
 private final class GameSession: ObservableObject {
     @Published private(set) var runtime: URL?
     @Published private(set) var game: URL?
+    var setupComplete: Bool { game != nil && runtime != nil }
+    @Published private(set) var resolutions = GameResolution.displayOptions()
+    private var pendingModes: [String] = []
+    private var installAfterLogin = false
     @Published private(set) var gameVersion: String?
     @Published private(set) var operation: String?
     @Published private(set) var phase = ""
     @Published private(set) var message = ""
+    private var messageForRuntime = false
+    var runtimeMessage: String? { messageForRuntime && !message.isEmpty ? message : nil }
+    var gameMessage: String? { !messageForRuntime && !message.isEmpty ? message : nil }
+
+    var steamProgress: String? {
+        guard let operation, operation.hasPrefix("cloud-") else { return nil }
+        if cancelling { return "Cancelling…" }
+        if !qrRows.isEmpty { return "Waiting for Steam approval…" }
+        if operation == "cloud-login" {
+            return cloudAuthorized ? "Finishing sign-in…" : "Connecting to Steam"
+        }
+        return cloudAuthorized ? "Syncing Steam Cloud…" : "Connecting to Steam Cloud…"
+    }
+    struct DownloadError {
+        let message: String
+        let licenseDenied: Bool
+    }
+    @Published private(set) var downloadError: DownloadError?
+    var uninstalledGameStatus: String {
+        downloadError?.licenseDenied == true ? "No license found" : "Not installed"
+    }
     @Published private(set) var qrRows: [[Bool]] = []
     @Published private(set) var downloadProgress: Double?
     @Published private(set) var runtimeBytes: Int64 = 0
@@ -159,8 +205,11 @@ private final class GameSession: ObservableObject {
     @Published private var cloudAccount = SteamCloudKeychain.load()
     @Published private(set) var conflict: SteamCloudConflict?
     @Published private(set) var canPlayOffline = false
-    @Published private(set) var gameUpdateMessage: String?
-    @Published private(set) var canUpdateGame = false
+    enum GameUpdate {
+        case unchecked, current, available, unknownManifest, failed
+    }
+    @Published private(set) var gameUpdate: GameUpdate = .unchecked
+    var canUpdateGame: Bool { gameUpdate == .available || gameUpdate == .unknownManifest }
     @Published private(set) var downloadPrompt = "Connecting to Steam…"
 
     private let diagnostics: LauncherDiagnostics
@@ -175,10 +224,19 @@ private final class GameSession: ObservableObject {
     private var readSnapshot: String?
     private var queuedPlay: LaunchGraphics?
     private var syncAfterPlay = false
+    private var didCheckStartupSync = false
     private var latestGameManifest: UInt64?
 
     var steamUsername: String? { cloudAccount?.Username }
     var lastSync: Date? { cloudAccount?.LastSync }
+    var syncing: Bool {
+        operation == "cloud-sync" || operation == "cloud-pull" || operation == "cloud-push"
+    }
+    var syncStatus: String {
+        if syncing { return "Syncing…" }
+        guard let lastSync else { return "No completed sync yet" }
+        return "Last sync \(lastSync.formatted(date: .abbreviated, time: .shortened))"
+    }
     private var activeDiagnostic: LauncherDiagnostics.Activity? {
         operation.flatMap(LauncherDiagnostics.Activity.init(sessionAction:))
     }
@@ -206,6 +264,70 @@ private final class GameSession: ObservableObject {
         gamePrefix.appending(path: "drive_c/users/\(NSUserName())/AppData/LocalLow/Ved/Megabonk/Saves/CloudDir")
     }
 
+    private var gameFolders: [URL] {
+        [downloadedGame, support.appending(path: "GameFiles/common/Megabonk")]
+    }
+
+    enum Component: String {
+        case game = "Megabonk"
+        case wine = "MetalSharp Wine"
+    }
+
+    private func managed(_ url: URL) -> Bool {
+        url.standardizedFileURL.path == url.resolvingSymlinksInPath().path
+    }
+
+    func uninstallTarget(_ component: Component) -> URL? {
+        let target: URL
+        switch component {
+        case .game:
+            guard let game, gameFolders.contains(where: { $0.path == game.path }) else { return nil }
+            target = game
+        case .wine:
+            guard runtime?.path == cachedRuntime.path else { return nil }
+            target = cachedRuntime
+        }
+        return managed(target) ? target : nil
+    }
+
+    func isLastDownload(_ target: URL) -> Bool {
+        !(gameFolders + [cachedRuntime]).contains {
+            $0.path != target.path && files.fileExists(atPath: $0.path)
+        }
+    }
+
+    func uninstall(_ component: Component, target: URL, reset: Bool) throws {
+        guard operation == nil, process == nil, conflict == nil,
+              uninstallTarget(component) == target,
+              !reset || (isLastDownload(target) && managed(support)) else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        try files.trashItem(at: reset ? support : target, resultingItemURL: nil)
+        if component == .wine { runtime = nil }
+        if component == .game {
+            game = nil
+            gameVersion = nil
+            gameUpdate = .unchecked
+            latestGameManifest = nil
+            downloadError = nil
+        }
+        cancelConflict()
+        phase = ""
+        message = ""
+        discover()
+        if reset {
+            for key in ["launcherDisplayMode", "launcherResolution", "displayPreset", "showMetalHUD"] {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+            signOut()
+            if !message.isEmpty {
+                throw NSError(domain: "Macbonk", code: 1, userInfo: [
+                    NSLocalizedDescriptionKey: "Local files were moved to the Trash. " + message
+                ])
+            }
+        }
+    }
+
     func discover() {
         let candidates = [
             Bundle.main.bundleURL.appending(path: "Contents/Helpers/MetalSharp-Wine.app"),
@@ -214,8 +336,7 @@ private final class GameSession: ObservableObject {
             files.homeDirectoryForCurrentUser.appending(path: "Applications/MetalSharp-Wine.app")
         ]
         if runtime == nil { runtime = candidates.first(where: isRuntime) }
-        let existingGames = [downloadedGame, support.appending(path: "GameFiles/common/Megabonk")]
-        game = existingGames.first { directory in
+        game = gameFolders.first { directory in
             ["Megabonk.exe", "GameAssembly.dll", "Megabonk_Data/boot.config"].allSatisfy {
                 files.fileExists(atPath: directory.appending(path: $0).path)
             }
@@ -238,17 +359,14 @@ private final class GameSession: ObservableObject {
         guard panel.runModal() == .OK, let location = panel.url else { return }
         let candidate = isRuntime(location) ? location : location.appending(path: "MetalSharp-Wine.app")
         diagnostics.begin(.runtimeSetup, at: .runtimeVerify)
+        messageForRuntime = true
         guard isRuntime(candidate) else {
             diagnostics.record(.runtimeInvalid, for: .runtimeSetup)
             message = "Choose the arm64 MetalSharp-Wine.app or its enclosing folder."
             return
         }
         runtime = candidate
-        message = ""
-    }
-
-    func useDefaultRuntime() {
-        runtime = files.fileExists(atPath: cachedRuntime.path) ? cachedRuntime : nil
+        phase = ""
         message = ""
     }
 
@@ -263,23 +381,40 @@ private final class GameSession: ObservableObject {
     func checkForGameUpdate() {
         guard let game else { return }
         latestGameManifest = nil
-        gameUpdateMessage = "Checking Steam for a Megabonk update…"
-        canUpdateGame = false
+        gameUpdate = .unchecked
         start("game-check", arguments: [game.path])
+        if operation != "game-check" {
+            gameUpdate = .failed
+            message = ""
+        }
     }
 
     func updateGame() {
         guard let game, canUpdateGame else { return }
-        gameUpdateMessage = nil
         start("update-game", arguments: [game.path], credentials: cloudAccount)
     }
 
+    func loadResolutions() {
+        guard operation == nil, game != nil else { return }
+        pendingModes = []
+        guard let runtime else { resolutions = GameResolution.displayOptions(); return }
+        start("display-modes", arguments: [gamePrefix.path, runtime.path])
+        guard let probe = process else { return }
+        Task { [weak self, weak probe] in
+            try? await Task.sleep(for: .seconds(15))
+            if let probe, self?.process === probe { self?.stop() }
+        }
+    }
+
     func signIn() {
+        guard operation == nil else { return }
         start("cloud-login", arguments: [cloudSaves.path])
+        installAfterLogin = operation == "cloud-login" && game == nil
     }
 
     func signOut() {
         guard process == nil else { return }
+        messageForRuntime = false
         guard SteamCloudKeychain.remove() else {
             diagnostics.begin(.steamSignIn, at: .keychain)
             diagnostics.record(.keychain, for: .steamSignIn)
@@ -287,10 +422,17 @@ private final class GameSession: ObservableObject {
             return
         }
         cloudAccount = nil
+        downloadError = nil
         conflict = nil
         queuedPlay = nil
         canPlayOffline = false
-        message = "Signed out of Steam Cloud on this Mac."
+        message = ""
+    }
+
+    func syncOnStartup() {
+        guard !didCheckStartupSync else { return }
+        didCheckStartupSync = true
+        syncProgress()
     }
 
     func syncProgress() {
@@ -347,7 +489,9 @@ private final class GameSession: ObservableObject {
     private func start(_ action: String, arguments: [String], environment: [String: String] = [:],
                        credentials: SteamCloudAccount? = nil) {
         guard process == nil, let activity = LauncherDiagnostics.Activity(sessionAction: action) else { return }
+        messageForRuntime = action == "install-runtime" || action == "display-modes"
         diagnostics.begin(activity)
+        if action == "download" || action == "cloud-login" { downloadError = nil }
         guard let helper = Bundle.main.url(forResource: "session", withExtension: nil) else {
             diagnostics.record(.helperStart, for: activity)
             message = "Macbonk couldn’t find the helper for this action."
@@ -431,6 +575,10 @@ private final class GameSession: ObservableObject {
 
     private func receiveHelperLine(_ line: String) {
         guard !cancelling, let activity = activeDiagnostic else { return }
+        if operation == "display-modes", line.hasPrefix("mode:") {
+            pendingModes.append(String(line.dropFirst(5)).trimmingCharacters(in: .whitespacesAndNewlines))
+            return
+        }
         if line.hasPrefix("session-stage:") {
             if let stage = LauncherDiagnostics.Stage(sessionSignal: String(line.dropFirst("session-stage:".count))) {
                 diagnostics.stage(stage, for: activity)
@@ -607,6 +755,7 @@ private final class GameSession: ObservableObject {
         } else {
             try? files.removeItem(at: directory)
             if phase == "invalid-runtime" {
+                runtime = nil
                 message = ""
             } else if action.hasPrefix("cloud-"), action != "cloud-login", phase != "cancelled" {
                 message = cloudMessage()
@@ -617,7 +766,7 @@ private final class GameSession: ObservableObject {
                 case "download": message = "Megabonk couldn’t be downloaded. Check your connection and try again."
                 case "update-game": message = "Megabonk couldn’t be updated. You can still play the installed copy."
                 case "install-runtime": message = "MetalSharp Wine couldn’t be installed. Check your connection and available disk space."
-                case "game-check": break
+                case "game-check", "display-modes": break
                 default: message = "Megabonk couldn’t start. Check MetalSharp Wine and try again."
                 }
             }
@@ -628,30 +777,42 @@ private final class GameSession: ObservableObject {
         control = nil
         operation = nil
         outputTask = nil
+        if action == "display-modes" {
+            let options = GameResolution.options(pendingModes)
+            resolutions = completed && options.count > 2 ? options : GameResolution.displayOptions()
+            pendingModes = []
+            return
+        }
         if action == "download" || !failed { discover() }
+        if action == "download", game == nil, phase != "cleanup-failed", phase != "cancelled",
+           !message.isEmpty {
+            downloadError = DownloadError(message: message, licenseDenied: accessDenied)
+            message = ""
+        }
         if action == "game-check" {
             if let game, let latestGameManifest, completed {
                 let marker = game.appending(path: ".macbonk-steam-manifest")
                 let installed = (try? String(contentsOf: marker, encoding: .utf8))
                     .flatMap { UInt64($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
-                canUpdateGame = installed != latestGameManifest
-                gameUpdateMessage = switch installed {
-                case latestGameManifest: "Megabonk is up to date."
-                case nil: "Installed Megabonk version is unknown. Update once to track its Steam version."
-                default: "A Megabonk update is available."
+                gameUpdate = switch installed {
+                case latestGameManifest: .current
+                case nil: .unknownManifest
+                default: .available
                 }
             } else {
-                gameUpdateMessage = phase == "cancelled" ? nil : "Couldn’t check Steam for a Megabonk update."
+                gameUpdate = phase == "cancelled" ? .unchecked : .failed
             }
-        } else if action == "update-game", !failed, phase == "downloaded" {
-            canUpdateGame = false
-            gameUpdateMessage = "Megabonk is up to date."
+        } else if action == "download" || action == "update-game", !failed, phase == "downloaded", game != nil {
+            gameUpdate = .current
+            if action == "download" && !cancelling { syncProgress() }
         }
         if action == "play" {
             let shouldSync = syncAfterPlay
             syncAfterPlay = false
             if completed && shouldSync { syncProgress() }
         } else if action == "cloud-login" {
+            let shouldInstall = installAfterLogin
+            installAfterLogin = false
             guard phase != "cancelled", !cancelling else { signedInAccount = nil; return }
             guard cloudResult == "cloud:signed-in", let account = signedInAccount else {
                 if cloudResult == "cloud:signed-in" || completed {
@@ -674,7 +835,8 @@ private final class GameSession: ObservableObject {
             cloudAccount = account
             if phase != "cleanup-failed" {
                 message = ""
-                if game != nil { syncProgress() }
+                if shouldInstall && game == nil { download() }
+                else if game != nil { syncProgress() }
             }
         } else if action.hasPrefix("cloud-") {
             if cloudResult == "cloud:sign-in-required" {
@@ -755,7 +917,6 @@ private struct LauncherView: View {
     @State private var showSettings = false
     @State private var includeDiagnostics = false
     private let timer = Timer.publish(every: 0.5, on: .main, in: .common).autoconnect()
-    private let controlsWidth: CGFloat = 465
 
     init() {
         let diagnostics = LauncherDiagnostics()
@@ -765,70 +926,80 @@ private struct LauncherView: View {
     }
 
     private var busy: Bool { session.operation != nil || updater.isInstalling }
-    private var hasSettingsStatus: Bool {
-        !session.message.isEmpty || session.gameUpdateMessage != nil || updater.message != nil
-            || session.operation?.hasPrefix("cloud-") == true
-    }
     private var runtimeTransfer: Bool {
         session.operation == "install-runtime" || session.phase == "runtime"
             || session.phase == "installing-runtime"
     }
-    private var needsSetup: Bool {
-        session.game == nil || session.runtime == nil || session.downloadingGame || runtimeTransfer
+    private var launcherVersion: String? {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+    private var runtimeVersion: String? {
+        guard let runtime = session.runtime else { return nil }
+        return Bundle(url: runtime)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }
     private var versionLine: String {
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let macbonk = "Macbonk v\(version)"
+        let macbonk = launcherVersion.map { "Macbonk v\($0)" } ?? "Macbonk"
         return session.gameVersion.map { "Megabonk v\($0) · \(macbonk)" } ?? macbonk
     }
 
     var body: some View {
-        HStack(spacing: 30) {
-            VStack(spacing: 18) {
+        HStack(spacing: 0) {
+            VStack(spacing: 19) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 277, height: 277)
-                    .shadow(color: .black.opacity(0.5), radius: 18, y: 9)
+                    .frame(width: 170, height: 170)
+                    .shadow(color: .black.opacity(0.45), radius: 14, y: 7)
                     .accessibilityHidden(true)
                 account
             }
-            .padding(.horizontal, 20)
-            .frame(width: 352)
-            .frame(maxHeight: .infinity)
-            .background(.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 17))
-            .overlay { RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.09)) }
+            .padding(.horizontal, 16)
+            .frame(width: 290)
 
-            VStack(alignment: .leading, spacing: 16) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        if showSettings {
-                            settings
-                        } else if session.downloadingGame, !session.qrRows.isEmpty {
-                            downloadQR
-                        } else {
-                            graphics
+            Divider()
+
+            Group {
+                if !session.setupComplete {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            HStack {
+                                Text("Getting started").font(.system(size: 23, weight: .bold))
+                                Spacer()
+                                Button("Check for Updates") {
+                                    updater.check()
+                                    session.checkForGameUpdate()
+                                }
+                                    .disabled(busy || updater.isChecking || showConflict)
+                            }
+                            settingsContent
                         }
+                        .padding(4)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.bottom, 4)
+                    .defaultScrollAnchor(.center, for: .alignment)
+                    .scrollBounceBehavior(.basedOnSize)
+                } else if showSettings {
+                    settings
+                } else {
+                    VStack(spacing: 0) {
+                        graphics
+                        Spacer(minLength: 12)
+                        play
+                        Spacer(minLength: 12)
+                        footer
+                    }
                 }
-                if !showSettings {
-                    Divider()
-                    play
-                }
-                Divider()
-                footer
             }
-            .frame(width: controlsWidth)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .padding(.horizontal, 28)
         }
-        .padding(24)
-        .frame(width: 895, height: 560)
+        .padding(.vertical, 22)
+        .frame(width: 895, height: 338)
         .background { LauncherGradient().ignoresSafeArea() }
         .preferredColorScheme(.dark)
         .onAppear {
             migrateDisplaySettings()
             session.discover()
+            session.syncOnStartup()
             updater.checkOnLaunch()
             if let index = CommandLine.arguments.firstIndex(of: "--macbonk-startup"),
                let nonce = CommandLine.arguments.dropFirst(index + 1).first.flatMap(UUID.init(uuidString:)) {
@@ -846,20 +1017,22 @@ private struct LauncherView: View {
         .onChange(of: session.conflict != nil && session.operation == nil) { _, visible in
             showConflict = visible
         }
-        .onChange(of: session.downloadingGame) { _, downloading in
-            if downloading { openSetup() }
+        .onChange(of: session.setupComplete) { _, complete in
+            if !complete { showSettings = false }
         }
-        .sheet(isPresented: Binding(get: { !session.downloadingGame && !session.qrRows.isEmpty }, set: { _ in })) {
-            VStack(spacing: 16) {
-                Text("Sign In with Steam").font(.title2.weight(.semibold))
-                Text("Scan this code with the Steam mobile app and approve sign-in.")
+        .sheet(isPresented: Binding(get: { !session.qrRows.isEmpty }, set: { _ in })) {
+            VStack(spacing: 12) {
+                Text(session.downloadingGame ? "Approve the Steam download" : "Sign in with Steam").font(.title2.weight(.semibold))
+                Text("Scan the QR code below with the Steam mobile app to log in.")
+                    .lineLimit(nil)
+                    .fixedSize(horizontal: false, vertical: true)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .frame(maxWidth: 320)
                 SteamQR(rows: session.qrRows).frame(width: 228, height: 228)
                 Button("Cancel", action: session.stop).keyboardShortcut(.cancelAction)
             }
-            .padding(24)
+            .padding(20)
             .interactiveDismissDisabled()
         }
         .alert("Choose which Megabonk save to keep", isPresented: $showConflict, presenting: session.conflict) { conflict in
@@ -878,30 +1051,32 @@ private struct LauncherView: View {
     }
 
     private var account: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 7) {
             if let username = session.steamUsername {
-                Text("Signed in as \(username)").font(.system(size: 15, weight: .semibold))
-                Text(session.lastSync.map { "Last sync \($0.formatted(date: .abbreviated, time: .shortened))" }
-                     ?? "No completed sync yet")
+                HStack(spacing: 7) {
+                    Circle().fill(.green).frame(width: 9, height: 9)
+                    Text(username).font(.system(size: 16, weight: .medium))
+                        .lineLimit(1).truncationMode(.middle).help(username)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Signed in as \(username)")
+                Text(session.syncStatus)
                     .font(.system(size: 11)).foregroundStyle(.secondary)
-            } else {
-                Text("Signed out of Steam").font(.system(size: 15, weight: .semibold))
-                Text("Sign in to sync progress").font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Text(versionLine).font(.system(size: 11)).foregroundStyle(.secondary)
+                .lineLimit(1).minimumScaleFactor(0.85)
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
     }
 
     private var graphics: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            Text("Graphics").font(.title2.weight(.semibold))
+        VStack(alignment: .leading, spacing: 22) {
+            Text("Graphics").font(.system(size: 22))
             HStack(spacing: 16) {
-                LauncherPicker(title: "Resolution", options: GameResolution.allCases,
+                LauncherPicker(title: "Resolution", options: session.resolutions,
                                selection: $resolution, name: \.name,
-                               overrideLabel: displayMode == .fullscreen ? "Native" : nil)
-                    .disabled(displayMode == .fullscreen)
+                               onOpen: session.loadResolutions, loading: session.operation == "display-modes")
                 LauncherPicker(title: "Display mode", options: DisplayPreset.allCases,
                                selection: $displayMode, name: \.name)
             }
@@ -915,13 +1090,6 @@ private struct LauncherView: View {
                 Text(session.phase == "playing" ? "Megabonk is running." : "Starting Megabonk…")
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-            } else if needsSetup {
-                Button(action: openSetup) {
-                    Label("Set Up Megabonk", systemImage: "gearshape")
-                        .font(.headline)
-                        .frame(maxWidth: .infinity, minHeight: 31)
-                }
-                .buttonStyle(PlayButtonStyle())
             } else {
                 Button {
                     session.play(graphics: LaunchGraphics(display: displayMode, resolution: resolution, hud: showHUD))
@@ -941,258 +1109,359 @@ private struct LauncherView: View {
     }
 
     private var settings: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(spacing: 10) {
             HStack {
-                Text("Settings").font(.title2.weight(.semibold))
+                Text("Settings").font(.system(size: 23, weight: .bold))
                 Spacer()
-                Button("Done") { showSettings = false }
-            }
-            if hasSettingsStatus {
-                settingsSection("Status") {
-                    notices
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
+                if session.setupComplete {
+                    Button { showSettings = false } label: {
+                        Text("Done")
+                            .frame(width: 64, height: 27)
+                            .background(Color.blue, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
                 }
             }
-            settingsSection("Setup") { setup }
-            settingsSection("Graphics") {
+            ScrollView {
+                settingsContent
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var settingsContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            setup
+            if session.setupComplete {
                 HStack {
-                    Text("Metal performance HUD")
+                    Label("Metal performance HUD", systemImage: "gauge.with.dots.needle.50percent")
                     Spacer()
                     Toggle("Metal performance HUD", isOn: $showHUD)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
                 }
-                .padding(12)
-                .background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
                 .help("Show the Metal performance overlay when the game runs.")
+                Divider()
             }
-            settingsSection("Support") { bugReportSettings }
-        }
-    }
-
-    private func settingsSection<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(title).font(.headline)
-            content()
-        }
-    }
-
-    private var bugReportSettings: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 10) {
+            HStack {
                 Toggle("Include diagnostics", isOn: $includeDiagnostics)
                     .toggleStyle(.checkbox)
+                    .help(diagnostics.report() == nil
+                          ? "No issues recorded to include."
+                          : "Include anonymous stages and error categories for recorded issues.")
                 Spacer()
-                Button("Report a Bug") {
+                Button {
                     openURL(MacbonkBugReport.url(
                         diagnostics: includeDiagnostics ? diagnostics.report() : nil
                     ))
+                } label: {
+                    HStack {
+                        Text("Report a Bug")
+                        Image(systemName: "arrow.up.right").font(.caption)
+                    }
                 }
-                .buttonStyle(.bordered)
             }
-            Text(diagnostics.report() == nil
-                 ? "No issues recorded to include."
-                 : "Includes anonymous stages and error categories for recorded issues.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
         }
-        .padding(12)
-        .background(.black.opacity(0.20), in: RoundedRectangle(cornerRadius: 10))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 4)
+        .padding(.horizontal, 2)
+        // The Steam helper runs one operation at a time. Wait for startup sync.
+        .onChange(of: session.syncing ? nil : session.game, initial: true) { _, game in
+            if game != nil && session.gameUpdate == .unchecked && !busy && !showConflict
+                && session.conflict == nil && session.gameMessage == nil {
+                session.checkForGameUpdate()
+            }
+        }
     }
 
-    private func openSetup() {
-        showSettings = true
+    private var installedBadge: some View {
+        Label("Installed", systemImage: "checkmark.circle")
+            .font(.body.weight(.medium)).foregroundStyle(.mint)
+            .frame(minWidth: 86, alignment: .leading)
     }
 
-    private var downloadQR: some View {
-        HStack(alignment: .center, spacing: 16) {
-            SteamQR(rows: session.qrRows).frame(width: 180, height: 180)
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Approve the Steam download").font(.headline)
-                Text("Scan this code with the Steam mobile app and approve sign-in.")
-                    .foregroundStyle(.secondary)
-                Button("Cancel", action: session.stop).disabled(!session.canCancel)
+    private var currentBadge: some View {
+        Label("Up to date", systemImage: "checkmark.circle")
+            .font(.body.weight(.medium)).foregroundStyle(.mint)
+            .frame(minWidth: 86, alignment: .leading)
+    }
+
+    private func checking(_ title: String) -> some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small)
+            Text(title).font(.callout)
+        }
+    }
+
+    @ViewBuilder private var launcherUpdateControl: some View {
+        if updater.isChecking || updater.isInstalling {
+            checking(updater.isInstalling ? "Installing…" : "Checking…")
+        } else {
+            if updater.failed {
+                Link(destination: MacbonkRelease.releasePage) {
+                    Label("GitHub Release", systemImage: "exclamationmark.triangle.fill")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.orange)
+                }
+                .help(updater.message ?? "Couldn’t check GitHub.")
+            }
+            if let release = updater.release {
+                Button("Update and Relaunch", action: updater.install)
+                    .disabled(busy || showConflict)
+                    .help("Install Macbonk v\(release.version)")
+            } else if !updater.failed {
+                if updater.hasChecked { currentBadge } else { installedBadge }
+            }
+        }
+    }
+
+    @ViewBuilder private var gameUpdateControl: some View {
+        if session.operation == "game-check" {
+            checking("Checking…")
+        } else {
+            switch session.gameUpdate {
+            case .unchecked:
+                installedBadge
+            case .current:
+                currentBadge
+            case .available, .unknownManifest:
+                Button("Update Megabonk", action: session.updateGame)
+                    .disabled(busy || showConflict)
+                    .help(session.gameUpdate == .unknownManifest
+                          ? "Update once to track the installed Steam version."
+                          : "A Megabonk update is available.")
+            case .failed:
+                Button(action: session.checkForGameUpdate) {
+                    Label("Retry", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
+                .disabled(busy || showConflict)
+                .help("Couldn’t check Steam for a Megabonk update.")
             }
         }
     }
 
     private var setup: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            setupCard("MetalSharp Wine", status: runtimeStatus, color: runtimeStatusColor) {
-                if runtimeTransfer {
-                    location(session.runtimeInstallFolder)
-                    if session.phase == "runtime" {
-                        let count = session.runtimeBytes
-                        let total = session.runtimeDownloadSize
-                        transferProgress(value: Double(count) / Double(total), label: "MetalSharp Wine",
-                                         detail: "\(Self.byteCount(count)) of \(Self.byteCount(total))")
-                    } else {
-                        transferProgress(value: nil, label: "MetalSharp Wine",
-                                         detail: session.phase == "installing-runtime" ? "Verifying and installing…" : "Preparing download…")
-                    }
-                } else if let runtime = session.runtime {
-                    location(runtime)
-                    HStack {
-                        Button("Locate…", action: session.locateRuntime)
-                        Button("Use Default", action: session.useDefaultRuntime)
-                    }
-                    .disabled(busy)
+        VStack(spacing: 0) {
+            installationRow("Macbonk", icon: "macwindow", version: launcherVersion) {
+                let app = Bundle.main.bundleURL
+                location(app.deletingLastPathComponent(), fullPath: app.path)
+            } actions: {
+                launcherUpdateControl
+            }
+            Divider()
+            installationRow("Megabonk", icon: "gamecontroller", version: session.gameVersion,
+                            installed: session.game != nil && !session.downloadingGame) {
+                if let status = session.steamProgress {
+                    inlineStatus(status)
+                } else if session.downloadingGame {
+                    inlineStatus(session.cancelling ? "Cancelling…" : gameTransferDetail)
+                } else if let message = session.gameMessage {
+                    inlineStatus(message)
+                } else if let game = session.game {
+                    location(game)
+                } else if let error = session.downloadError {
+                    Label(session.uninstalledGameStatus, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .help(error.message)
+                        .accessibilityLabel("\(session.uninstalledGameStatus). \(error.message)")
                 } else {
-                    Text("Choose an existing installation or download MetalSharp Wine.")
+                    Text(session.steamUsername == nil ? "Sign in to start the download." : "Not installed")
                         .foregroundStyle(.secondary)
+                }
+            } actions: {
+                if let status = session.steamProgress {
+                    if session.operation == "cloud-login" {
+                        connectionSpinner(status)
+                    } else {
+                        cancelTransfer
+                    }
+                } else if session.downloadingGame {
+                    if session.downloadProgress == nil && session.phase != "installing" {
+                        connectionSpinner(gameTransferDetail)
+                    } else {
+                        transferProgress(value: session.phase == "installing" ? nil : session.downloadProgress,
+                                         detail: gameTransferDetail)
+                        cancelTransfer
+                    }
+                } else if session.game == nil {
+                    if session.steamUsername == nil || session.downloadError?.licenseDenied == true {
+                        Button(session.steamUsername == nil ? "Sign in with Steam" : "Use another account",
+                               action: session.signIn)
+                            .buttonStyle(.borderedProminent).disabled(busy)
+                    } else {
+                        Button("Install Megabonk", action: session.download).disabled(busy)
+                    }
+                } else {
+                    gameUpdateControl
+                    uninstallButton(.game)
+                }
+            }
+            Divider()
+            installationRow("MetalSharp Wine", icon: "square.3.layers.3d", version: runtimeVersion,
+                            installed: session.runtime != nil && !runtimeTransfer) {
+                if runtimeTransfer {
+                    let count = session.runtimeBytes
+                    let total = session.runtimeDownloadSize
+                    let bytes = "\(Self.byteCount(count)) of \(Self.byteCount(total))"
+                    inlineStatus(session.cancelling ? "Cancelling…" : (session.phase == "runtime" ? bytes : runtimeStatus))
+                        .help(session.runtimeInstallFolder.path)
+                } else if let message = session.runtimeMessage {
+                    inlineStatus(message)
+                } else if let runtime = session.runtime {
+                    location(runtime.deletingLastPathComponent(), fullPath: runtime.path)
+                } else {
+                    Text(runtimeStatus).foregroundStyle(.orange)
+                }
+            } actions: {
+                if runtimeTransfer {
+                    let progress = Double(session.runtimeBytes) / Double(session.runtimeDownloadSize)
+                    transferProgress(value: session.phase == "runtime" ? progress : nil, detail: runtimeStatus)
+                    cancelTransfer
+                } else if session.runtime == nil {
                     HStack {
                         Button("Locate…", action: session.locateRuntime)
-                        Button("Download MetalSharp Wine", action: session.downloadRuntime)
+                            .help("Choose an existing MetalSharp Wine installation")
+                        Button("Download", action: session.downloadRuntime)
                             .buttonStyle(.borderedProminent)
                     }
                     .disabled(busy)
-                }
-            }
-            setupCard("Megabonk", status: gameStatus, color: gameStatusColor) {
-                if session.downloadingGame, !session.qrRows.isEmpty {
-                    downloadQR
-                } else if session.downloadingGame {
-                    let progress = session.phase == "installing" ? nil : session.downloadProgress
-                    transferProgress(value: progress, label: "Megabonk", detail: gameTransferDetail)
-                } else if session.game == nil {
-                    Text(session.steamUsername == nil
-                         ? "Sign in to Steam to start the download."
-                         : "Downloads use your saved Steam sign-in.")
-                        .font(.callout)
-                        .foregroundStyle(.secondary)
-                    HStack {
-                        Button("Download Megabonk", action: session.download).disabled(busy)
-                        Link("Steam Store", destination: URL(string: "https://store.steampowered.com/app/3405340/")!)
-                    }
-                } else if session.runtime == nil {
-                    Text("Ready to play once MetalSharp Wine is installed.")
-                        .foregroundStyle(.secondary)
+                } else {
+                    installedBadge
+                    uninstallButton(.wine)
                 }
             }
         }
+        .padding(.horizontal, 14)
+        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 11))
+        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.white.opacity(0.13)).allowsHitTesting(false) }
     }
 
-    private func setupCard<Content: View>(_ title: String, status: String, color: Color,
-                                          @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                Text(status).font(.callout.weight(.semibold)).foregroundStyle(color)
+    private func uninstallButton(_ component: GameSession.Component) -> some View {
+        let target = session.uninstallTarget(component)
+        let label = "Uninstall \(component.rawValue)"
+        return Button {
+            guard let target else { return }
+            let alert = NSAlert()
+            alert.messageText = "Uninstall \(component.rawValue)?"
+            alert.informativeText = "Move \(target.path) to the Trash. Your local saves and Steam Cloud saves will be kept."
+            alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            if session.isLastDownload(target) {
+                let reset = NSButton(checkboxWithTitle: "Also remove all Macbonk data on this Mac", target: nil, action: nil)
+                reset.sizeToFit()
+                alert.accessoryView = reset
+                alert.informativeText = "Move \(target.path) to the Trash. By default, your saves are kept.\n\nThe optional reset moves the entire Macbonk support folder, including local saves and backups, to the Trash and clears preferences and Steam sign-in. Steam Cloud is unaffected."
             }
-            content()
+            guard alert.runModal() == .alertFirstButtonReturn, !busy else { return }
+            let reset = (alert.accessoryView as? NSButton)?.state == .on
+            do {
+                try session.uninstall(component, target: target, reset: reset)
+            } catch {
+                NSAlert(error: error).runModal()
+            }
+        } label: {
+            Image(systemName: "trash")
+                .frame(width: 24, height: 24)
+                .contentShape(Rectangle())
         }
-        .padding(14)
-        .background(.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 11))
-        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.white.opacity(0.09)).allowsHitTesting(false) }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .disabled(busy || showConflict || target == nil)
+        .help(target == nil ? "Only Macbonk-managed downloads can be removed here." : label)
+        .accessibilityLabel(label)
     }
 
-    private func location(_ url: URL) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Install location").font(.caption).foregroundStyle(.secondary)
-            Text((url.path as NSString).abbreviatingWithTildeInPath)
-                .font(.callout)
-                .lineLimit(2)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-                .help(url.path)
+    private func installationRow<Detail: View, Actions: View>(
+        _ title: String, icon: String, version: String?, installed: Bool = true,
+        @ViewBuilder detail: () -> Detail, @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 19))
+                .frame(width: 28)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 14, weight: .semibold))
+                detail().font(.callout)
+            }
+            .frame(width: 193, alignment: .leading)
+            if installed {
+                Text(version.map { "v\($0)" } ?? "Unknown")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(version ?? "Installed version unavailable")
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 8) { actions() }
+                .fixedSize()
+                .frame(minWidth: 118, alignment: .leading)
         }
+        .frame(minHeight: 51)
     }
 
-    private func transferProgress(value: Double?, label: String, detail: String) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Group {
-                if let value { ProgressView(value: value) }
-                else { ProgressView() }
-            }
-            .accessibilityLabel(label)
-            HStack {
-                Text(session.cancelling ? "Cancelling…" : detail).font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("Cancel", action: session.stop).disabled(!session.canCancel)
-            }
+    private func location(_ folder: URL, fullPath: String? = nil) -> some View {
+        let parts = folder.pathComponents
+        let display = parts.count <= 2 ? folder.path : parts.suffix(2).joined(separator: " / ")
+        return Text(display)
+            .font(.callout).foregroundStyle(.secondary)
+            .lineLimit(1).truncationMode(.middle)
+            .help(fullPath ?? folder.path)
+    }
+
+    private var cancelTransfer: some View {
+        Button(session.cancelling ? "Cancelling…" : "Cancel", action: session.stop)
+            .disabled(!session.canCancel)
+    }
+
+    private func inlineStatus(_ text: String) -> some View {
+        Text(text)
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .help(text)
+    }
+
+    private func connectionSpinner(_ status: String) -> some View {
+        Button(action: session.stop) {
+            ProgressView().controlSize(.small)
+                .frame(width: 116, height: 24)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .disabled(!session.canCancel)
+        .accessibilityLabel("Cancel connection")
+        .accessibilityValue(status)
+        .help("Cancel connection")
+    }
+
+    private func transferProgress(value: Double?, detail: String) -> some View {
+        ProgressView(value: value)
+            .progressViewStyle(.linear)
+            .frame(width: 115)
+            .accessibilityLabel(detail)
+            .help(detail)
     }
 
     private var runtimeStatus: String {
         if runtimeTransfer { return session.phase == "installing-runtime" ? "Installing" : "Downloading" }
         if session.phase == "invalid-runtime" { return "Validation failed" }
-        return session.runtime == nil ? "Not found" : "Ready"
-    }
-    private var runtimeStatusColor: Color {
-        if runtimeTransfer { return .cyan }
-        if session.phase == "invalid-runtime" { return .orange }
-        return session.runtime == nil ? .orange : .mint
-    }
-    private var gameStatus: String {
-        if session.downloadingGame {
-            if session.phase == "installing" { return "Installing" }
-            if session.downloadProgress != nil { return "Downloading from Steam" }
-            return "Connecting to Steam"
-        }
-        return session.game == nil ? "Not installed" : "Installed"
-    }
-    private var gameStatusColor: Color {
-        if session.downloadingGame { return .cyan }
-        return session.game == nil ? .secondary : .mint
+        return session.runtime == nil ? "Not found" : "Installed"
     }
     private var gameTransferDetail: String {
         if session.phase == "installing" { return "Installing Megabonk…" }
         if let progress = session.downloadProgress {
-            return progress.formatted(.percent.precision(.fractionLength(0))) + " downloaded"
+            let action = session.operation == "update-game" ? "Updating" : "Downloading"
+            return action + " " + progress.formatted(.percent.precision(.fractionLength(0)))
         }
         return session.downloadPrompt
-    }
-
-    private var notices: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if session.operation?.hasPrefix("cloud-") == true {
-                HStack {
-                    Text(session.cloudAuthorized ? "Checking Steam Cloud progress…" : "Connecting to Steam Cloud…")
-                    Spacer()
-                    Button("Cancel", action: session.stop).disabled(!session.canCancel)
-                }
-            }
-            if !session.message.isEmpty {
-                Text(session.message)
-            }
-            if let message = updater.message {
-                HStack {
-                    Text(message)
-                    Spacer()
-                    if updater.isInstalling {
-                        ProgressView().controlSize(.small)
-                    } else if updater.release != nil {
-                        Button("Update and Relaunch", action: updater.install)
-                            .disabled(busy || showConflict || updater.isChecking)
-                    }
-                    if updater.failed {
-                        Link("GitHub Release", destination: MacbonkRelease.releasePage)
-                    }
-                }
-            }
-            if let message = session.gameUpdateMessage {
-                HStack {
-                    Text(message)
-                    Spacer()
-                    if session.canUpdateGame {
-                        Button("Update Megabonk", action: session.updateGame)
-                            .disabled(busy || showConflict)
-                    }
-                }
-            }
-        }
-        .font(.callout)
-        .foregroundStyle(.secondary)
     }
 
     private var footer: some View {
         HStack(spacing: 0) {
             footerButton(updater.release == nil ? "Check for Updates" : "Update Available",
-                         icon: "arrow.down.circle", width: 190) {
+                         icon: "arrow.down.circle", width: 170) {
                 showSettings = true
                 if updater.release == nil {
                     updater.check()
@@ -1200,18 +1469,17 @@ private struct LauncherView: View {
                 }
             }
             .disabled(busy || updater.isChecking || showConflict)
-            footerDivider
             if session.steamUsername != nil {
                 footerButton("Re-sync", icon: "arrow.clockwise", action: session.syncProgress)
                     .disabled(busy || session.game == nil)
-                footerDivider
                 footerButton("Log Out", icon: "rectangle.portrait.and.arrow.right", action: session.signOut)
                     .disabled(busy)
             } else {
-                footerButton("Sign In with Steam", icon: "qrcode", action: session.signIn)
+                footerButton("Sign in with Steam", icon: "qrcode") {
+                    session.signIn()
+                }
                     .disabled(busy)
             }
-            footerDivider
             Button {
                 showSettings.toggle()
             } label: {
@@ -1225,19 +1493,13 @@ private struct LauncherView: View {
             .help("Settings")
         }
         .frame(height: 42)
-        .background(.white.opacity(0.05), in: RoundedRectangle(cornerRadius: 9))
-        .overlay { RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.1)).allowsHitTesting(false) }
-    }
-
-    private var footerDivider: some View {
-        Divider().frame(height: 24)
     }
 
     private func footerButton(_ title: String, icon: String, width: CGFloat? = nil,
                               action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Label(title, systemImage: icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 12))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
         }
@@ -1266,17 +1528,19 @@ private struct LauncherPicker<Option: Identifiable & Equatable>: View {
     let options: [Option]
     @Binding var selection: Option
     let name: KeyPath<Option, String>
-    var overrideLabel: String? = nil
+    var onOpen: (() -> Void)? = nil
+    var loading = false
     @State private var isOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).foregroundStyle(.secondary)
             Button {
+                if !isOpen { onOpen?() }
                 isOpen.toggle()
             } label: {
                 HStack {
-                    Text(overrideLabel ?? selection[keyPath: name])
+                    Text(selection[keyPath: name])
                     Spacer()
                     Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
                 }
@@ -1289,29 +1553,36 @@ private struct LauncherPicker<Option: Identifiable & Equatable>: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(title)
-            .accessibilityValue(overrideLabel ?? selection[keyPath: name])
+            .accessibilityValue(selection[keyPath: name])
             .popover(isPresented: $isOpen, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 4) {
-                    ForEach(options) { option in
-                        Button {
-                            selection = option
-                            isOpen = false
-                        } label: {
-                            HStack {
-                                Image(systemName: "checkmark").opacity(selection == option ? 1 : 0)
-                                Text(option[keyPath: name])
-                                Spacer(minLength: 0)
+                if loading {
+                    ProgressView("Reading display modes…").padding()
+                } else {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(options) { option in
+                                Button {
+                                    selection = option
+                                    isOpen = false
+                                } label: {
+                                    HStack {
+                                        Image(systemName: "checkmark").opacity(selection == option ? 1 : 0)
+                                        Text(option[keyPath: name])
+                                        Spacer(minLength: 0)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .frame(minHeight: 30)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.borderless)
+                                .accessibilityAddTraits(selection == option ? .isSelected : [])
                             }
-                            .padding(.horizontal, 8)
-                            .frame(minHeight: 30)
-                            .contentShape(Rectangle())
                         }
-                        .buttonStyle(.borderless)
-                        .accessibilityAddTraits(selection == option ? .isSelected : [])
+                        .padding(8)
                     }
+                    .frame(width: 210, height: min(300, CGFloat(options.count * 34 + 12)))
+                    .scrollBounceBehavior(.basedOnSize)
                 }
-                .padding(8)
-                .frame(minWidth: 180)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -1349,8 +1620,8 @@ private struct LauncherGradient: View {
                 ))
                 let glows: [(Color, Double, Double, Double)] = [
                     (Color(red: 0.64, green: 0.31, blue: 0.13), 0.17 + 0.10 * sin(phase), 0.12 + 0.11 * cos(phase), 0.65),
-                    (Color(red: 0.26, green: 0.33, blue: 0.49), 0.67 + 0.12 * sin(phase + 1), 0.09 + 0.12 * cos(phase), 0.55),
-                    (Color(red: 0.40, green: 0.34, blue: 0.20), 0.88 + 0.08 * cos(phase), 0.84 + 0.10 * sin(phase), 0.46)
+                    (Color(red: 0.09, green: 0.18, blue: 0.33), 0.67 + 0.12 * sin(phase + 1), 0.09 + 0.12 * cos(phase), 0.55),
+                    (Color(red: 0.22, green: 0.23, blue: 0.29), 0.88 + 0.08 * cos(phase), 0.84 + 0.10 * sin(phase), 0.46)
                 ]
                 for (color, x, y, radius) in glows {
                     context.fill(bounds, with: .radialGradient(
