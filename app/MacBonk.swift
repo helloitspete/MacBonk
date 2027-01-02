@@ -1249,9 +1249,9 @@ private struct LauncherView: View {
                 .help(updater.message ?? "Couldn’t check GitHub.")
             }
             if let release = updater.release {
-                Button("Update and Relaunch", action: updater.install)
+                Button("Update", action: updater.install)
                     .disabled(busy || showConflict)
-                    .help("Install Macbonk v\(release.version)")
+                    .help("Install Macbonk v\(release.version) and relaunch")
             } else if !updater.failed {
                 if updater.hasChecked { currentBadge } else { installedBadge }
             }

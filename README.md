@@ -11,7 +11,7 @@ Run the Windows edition of [Megabonk](https://store.steampowered.com/app/3405340
 
 Download [Macbonk.zip](https://github.com/helloitspete/MacBonk/releases/latest/download/Macbonk.zip), extract it, and replace your existing `Macbonk.app` to update.
 
-Macbonk checks GitHub for launcher updates when it opens. **Check for Updates** also checks Steam for a newer Megabonk build when the game is installed. Choose **Update and Relaunch** for a launcher update or **Update Megabonk** to download the latest game files using your saved Steam sign-in, or scan a QR code if needed. Older installs may need one game update to start tracking the Steam depot version.
+Macbonk checks GitHub for launcher updates when it opens. **Check for Updates** also checks Steam for a newer Megabonk build when the game is installed. Choose **Update** to install the launcher update and relaunch Macbonk or **Update Megabonk** to download the latest game files using your saved Steam sign-in, or scan a QR code if needed. Older installs may need one game update to start tracking the Steam depot version.
 
 > [!IMPORTANT]
 > **First launch on macOS.** The app is ad-hoc signed and unnotarized. If macOS blocks the app on first launch:
