@@ -921,6 +921,7 @@ struct MacBonkApp: App {
     var body: some Scene {
         Window("Macbonk", id: "launcher") {
             LauncherView()
+                .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
         }
         .windowResizability(.contentSize)
         .windowBackgroundDragBehavior(.enabled)
@@ -967,7 +968,7 @@ private struct LauncherView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(spacing: 19) {
+            VStack(spacing: 10) {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
@@ -975,6 +976,7 @@ private struct LauncherView: View {
                     .shadow(color: .black.opacity(0.45), radius: 14, y: 7)
                     .accessibilityHidden(true)
                 account
+                    .padding(.bottom, 9)
             }
             .padding(.horizontal, 16)
             .frame(width: 290)
@@ -1007,7 +1009,7 @@ private struct LauncherView: View {
                         graphics
                         Spacer(minLength: 12)
                         play
-                        Spacer(minLength: 12)
+                        Spacer().frame(height: 11)
                         footer
                     }
                 }
@@ -1622,6 +1624,7 @@ private struct LauncherPicker<Option: Identifiable & Equatable>: View {
                     }
                     .frame(width: 210, height: min(300, CGFloat(options.count * 34 + 12)))
                     .scrollBounceBehavior(.basedOnSize)
+                    .background(Color(nsColor: .windowBackgroundColor).opacity(0.46))
                 }
             }
         }
@@ -1709,9 +1712,9 @@ private final class TransparentBackdrop: NSVisualEffectView {
             guard let window = self?.window else { return }
             if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
             window.titlebarAppearsTransparent = true
-            window.titlebarSeparatorStyle = .none
             window.isOpaque = false
             window.backgroundColor = .clear
+            window.titlebarSeparatorStyle = .none
         }
     }
 }

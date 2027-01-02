@@ -234,19 +234,59 @@ private extension GameSession {
         let file = tmp.appending(path:"archive")
         try Data([1]).write(to:file)
         let json = """
-        {"draft":false,"prerelease":false,"tag_name":"v0.3.0","assets":[{"name":"Macbonk.zip","size":1,
-        "digest":"sha256:\(String(repeating:"0",count:64))","browser_download_url":"https://github.com/helloitspete/MacBonk/releases/download/v0.3.0/Macbonk.zip"}]}
+        {"draft":false,"prerelease":false,"tag_name":"v0.3.1","assets":[{"name":"Macbonk.zip","size":1,
+        "digest":"sha256:\(String(repeating:"0",count:64))","browser_download_url":"https://github.com/helloitspete/MacBonk/releases/download/v0.3.1/Macbonk.zip"}]}
         """
         for invalid in ["{}",json.replacingOccurrences(of:"sha256",with:"invalid"),json.replacingOccurrences(of:"github.com",with:"example.org")] {
-            precondition((try? MacbonkRelease.available(in:Data(invalid.utf8),installed:"0.2.7")) == nil)
+            precondition((try? MacbonkRelease.available(in:Data(invalid.utf8),installed:"0.3.0")) == nil)
         }
-        let release = try MacbonkRelease.available(in:Data(json.utf8),installed:"0.2.7")!
+        let release = try MacbonkRelease.available(in:Data(json.utf8),installed:"0.3.0")!
         do { try release.verify(file); fatalError("bad checksum accepted") } catch {}
-        try ReleaseDownload.verifyBundle(installed, version:"0.3.0", replacing:installed)
+        let updater = ReleaseUpdater(diagnostics: LauncherDiagnostics())
+        let fresh = MacbonkRelease(version: release.version, url: release.url,
+            digest: "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a", size: 1)
+        var checks = 0, attempts = 0
+        let stage = try await updater.prepareUpdate(release, refresh: {
+            checks += 1
+            return fresh
+        }, download: { candidate in
+            attempts += 1
+            try candidate.verify(file)
+            return tmp
+        })
+        precondition(stage == tmp && checks == 1 && attempts == 2 && updater.release?.digest == fresh.digest)
+        checks = 0
+        attempts = 0
+        do {
+            _ = try await updater.prepareUpdate(release, refresh: {
+                checks += 1
+                return release
+            }, download: { candidate in
+                attempts += 1
+                try candidate.verify(file)
+                return tmp
+            })
+            fatalError("Repeated mismatch accepted")
+        } catch UpdateError.archive {}
+        precondition(checks == 1 && attempts == 2)
+        do {
+            _ = try await updater.prepareUpdate(release, refresh: { nil }, download: { _ in
+                throw UpdateError.archive
+            })
+            fatalError("Withdrawn update accepted")
+        } catch UpdateError.release {}
+        precondition(updater.release == nil)
+        do {
+            _ = try await updater.prepareUpdate(fresh, refresh: { fatalError("Retried invalid bundle") },
+                                                download: { _ in throw UpdateError.bundle })
+            fatalError("Invalid bundle accepted")
+        } catch UpdateError.bundle {}
+        print("Checksum refresh, bounded retry, withdrawn release and bundle rejection passed")
+        try ReleaseDownload.verifyBundle(installed, version:"0.3.1", replacing:installed)
         let bad = tmp.appending(path:"Bad.app")
         try FileManager.default.copyItem(at:installed,to:bad)
         try Data([0]).write(to:bad.appending(path:"Contents/Resources/session"))
-        do { try ReleaseDownload.verifyBundle(bad,version:"0.3.0",replacing:installed); fatalError("bad signature") } catch {}
+        do { try ReleaseDownload.verifyBundle(bad,version:"0.3.1",replacing:installed); fatalError("bad signature") } catch {}
         print("Layout, release metadata, archive digest and signed bundle checks passed")
     }
 }

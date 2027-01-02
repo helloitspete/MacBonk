@@ -2,9 +2,9 @@
 
 Build the app, then run `bash tests/recovery.sh` from the repository root on Apple silicon with Python 3 available. The suite extracts the local ZIP, launches disposable test bundles and uses synthetic accounts. Run it from a graphical macOS session. It requires no Steam sign-in.
 
-## Release evidence for v0.3.0
+## Release evidence for v0.3.1
 
-Tested ZIP SHA-256 `d3edce59f941d181b5edb48efb47e6c99450a21af7116ce8d5ea13d386ae07e6`.
+Tested ZIP SHA-256 `a2c603a897952f1a11bf0549cab38cc65f94682fe8a870bba2af344fabdf5815`.
 
 | Check | Evidence |
 | --- | --- |
@@ -15,11 +15,11 @@ Tested ZIP SHA-256 `d3edce59f941d181b5edb48efb47e6c99450a21af7116ce8d5ea13d386ae
 | Runtime | Five invalid runtime checks passed using a disposable Wine bundle. Missing game files, a broken prefix and invalid display options failed safely. |
 | Launcher update | Tested malformed metadata, bad digest, tampered signed bundle, startup acknowledgement, missing replacement, immediate exit and startup timeout. The last three cases reopened a disposable prior app. |
 | UI and reporting | Verified the fixed launcher size, QR replacement, diagnostic opt-in and sentinel exclusion. Checked the draft URL without posting an issue. |
-| Published update | Both previous launcher updaters found v0.3.0 on GitHub. The first check immediately after replacing the ZIP rejected an archive mismatch. On retry, both downloaded the release and verified its size, SHA-256 digest, extraction and code signature against isolated installs. These checks stopped before relaunch. |
+| Update retry | A checksum mismatch triggers one fresh GitHub check and one more download of the same version. Fixtures cover recovery with a corrected digest, a second mismatch, a withdrawn release and a failed bundle check. |
 
 ## Earlier live checks
 
-Earlier builds downloaded the owned Windows depot using a saved Steam sign-in without a second QR code. The manifest matched Steam. In an isolated prefix, the game showed Exit in full at full display size and in a 1280 × 720 window. These live checks were not repeated for the revised v0.3.0 ZIP.
+Earlier builds downloaded the owned Windows depot using a saved Steam sign-in without a second QR code. The manifest matched Steam. In an isolated prefix, the game showed Exit in full at full display size and in a 1280 × 720 window. These live checks were not repeated for the v0.3.1 ZIP.
 
 ## Limits
 

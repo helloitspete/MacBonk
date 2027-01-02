@@ -70,7 +70,7 @@ struct MacbonkRelease: Sendable {
     }
 }
 
-private enum UpdateError: LocalizedError {
+enum UpdateError: LocalizedError {
     case release, download, archive, location, bundle, helper
 
     var errorDescription: String? {
@@ -104,6 +104,7 @@ enum ReleaseDownload {
     private static func session() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.httpAdditionalHeaders = ["Cache-Control": "no-cache"]
         config.timeoutIntervalForRequest = 30
         config.timeoutIntervalForResource = 600
         return URLSession(configuration: config, delegate: GitHubRedirects(), delegateQueue: nil)
@@ -237,6 +238,28 @@ final class ReleaseUpdater: ObservableObject {
         }
     }
 
+    // Retry only integrity failures, once, using fresh GitHub metadata. Never
+    // install a different version from the one the user chose without asking.
+    func prepareUpdate(
+        _ selected: MacbonkRelease,
+        refresh: () async throws -> MacbonkRelease?,
+        download: (MacbonkRelease) async throws -> URL
+    ) async throws -> URL {
+        do {
+            return try await download(selected)
+        } catch UpdateError.archive {
+            message = "Rechecking GitHub…"
+            diagnostics.stage(.githubRelease, for: .launcherUpdate)
+            release = nil
+            let latest = try await refresh()
+            release = latest
+            guard let latest, latest.version == selected.version else { throw UpdateError.release }
+            message = "Retrying and verifying Macbonk \(latest.version)…"
+            diagnostics.stage(.updateDownload, for: .launcherUpdate)
+            return try await download(latest)
+        }
+    }
+
     func install() {
         guard let release, !isInstalling, !isChecking else { return }
         isInstalling = true
@@ -246,9 +269,14 @@ final class ReleaseUpdater: ObservableObject {
         let installed = Bundle.main.bundleURL.resolvingSymlinksInPath()
         Task {
             do {
-                let stage = try await Task.detached(priority: .userInitiated) {
-                    try await ReleaseDownload.prepare(release, replacing: installed)
-                }.value
+                let stage = try await prepareUpdate(release, refresh: {
+                    let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+                    return try await ReleaseDownload.check(installed: version)
+                }, download: { candidate in
+                    try await Task.detached(priority: .userInitiated) {
+                        try await ReleaseDownload.prepare(candidate, replacing: installed)
+                    }.value
+                })
                 let helper = Process()
                 diagnostics.stage(.updateRelaunch, for: .launcherUpdate)
                 helper.executableURL = installed.appending(path: "Contents/MacOS/MacbonkUpdater")
@@ -262,6 +290,7 @@ final class ReleaseUpdater: ObservableObject {
                 NSApplication.shared.terminate(nil)
             } catch {
                 let problem: LauncherDiagnostics.Problem = switch error {
+                case UpdateError.release: .githubRelease
                 case UpdateError.download: .updateDownloadFailed
                 case UpdateError.archive: .updateArchive
                 case UpdateError.location: .updateLocation
