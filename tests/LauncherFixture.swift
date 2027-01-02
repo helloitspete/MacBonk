@@ -234,19 +234,19 @@ private extension GameSession {
         let file = tmp.appending(path:"archive")
         try Data([1]).write(to:file)
         let json = """
-        {"draft":false,"prerelease":false,"tag_name":"v0.2.7","assets":[{"name":"Macbonk.zip","size":1,
-        "digest":"sha256:\(String(repeating:"0",count:64))","browser_download_url":"https://github.com/helloitspete/MacBonk/releases/download/v0.2.7/Macbonk.zip"}]}
+        {"draft":false,"prerelease":false,"tag_name":"v0.3.0","assets":[{"name":"Macbonk.zip","size":1,
+        "digest":"sha256:\(String(repeating:"0",count:64))","browser_download_url":"https://github.com/helloitspete/MacBonk/releases/download/v0.3.0/Macbonk.zip"}]}
         """
         for invalid in ["{}",json.replacingOccurrences(of:"sha256",with:"invalid"),json.replacingOccurrences(of:"github.com",with:"example.org")] {
-            precondition((try? MacbonkRelease.available(in:Data(invalid.utf8),installed:"0.2.6")) == nil)
+            precondition((try? MacbonkRelease.available(in:Data(invalid.utf8),installed:"0.2.7")) == nil)
         }
-        let release = try MacbonkRelease.available(in:Data(json.utf8),installed:"0.2.6")!
+        let release = try MacbonkRelease.available(in:Data(json.utf8),installed:"0.2.7")!
         do { try release.verify(file); fatalError("bad checksum accepted") } catch {}
-        try ReleaseDownload.verifyBundle(installed, version:"0.2.7", replacing:installed)
+        try ReleaseDownload.verifyBundle(installed, version:"0.3.0", replacing:installed)
         let bad = tmp.appending(path:"Bad.app")
         try FileManager.default.copyItem(at:installed,to:bad)
         try Data([0]).write(to:bad.appending(path:"Contents/Resources/session"))
-        do { try ReleaseDownload.verifyBundle(bad,version:"0.2.7",replacing:installed); fatalError("bad signature") } catch {}
+        do { try ReleaseDownload.verifyBundle(bad,version:"0.3.0",replacing:installed); fatalError("bad signature") } catch {}
         print("Layout, release metadata, archive digest and signed bundle checks passed")
     }
 }

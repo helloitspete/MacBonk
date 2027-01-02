@@ -914,15 +914,21 @@ private final class GameSession: ObservableObject {
 
 @main
 struct MacBonkApp: App {
+    init() {
+        UserDefaults.standard.set(150, forKey: "NSInitialToolTipDelay")
+    }
+
     var body: some Scene {
         Window("Macbonk", id: "launcher") {
             LauncherView()
         }
         .windowResizability(.contentSize)
+        .windowBackgroundDragBehavior(.enabled)
     }
 }
 
 private struct LauncherView: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.openURL) private var openURL
     @StateObject private var diagnostics: LauncherDiagnostics
     @StateObject private var session: GameSession
@@ -965,7 +971,7 @@ private struct LauncherView: View {
                 Image(nsImage: NSApplication.shared.applicationIconImage)
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .frame(width: 170, height: 170)
+                    .frame(width: 212.5, height: 212.5)
                     .shadow(color: .black.opacity(0.45), radius: 14, y: 7)
                     .accessibilityHidden(true)
                 account
@@ -1011,7 +1017,12 @@ private struct LauncherView: View {
         }
         .padding(.vertical, 22)
         .frame(width: 895, height: 338)
-        .background { LauncherGradient().ignoresSafeArea() }
+        .background {
+            ZStack {
+                Backdrop()
+                LauncherGradient().opacity(reduceTransparency ? 1 : 0.75)
+            }.ignoresSafeArea()
+        }
         .preferredColorScheme(.dark)
         .onAppear {
             migrateDisplaySettings()
@@ -1147,7 +1158,7 @@ private struct LauncherView: View {
                     Button { showSettings = false } label: {
                         Text("Done")
                             .frame(width: 64, height: 27)
-                            .background(Color.blue, in: RoundedRectangle(cornerRadius: 8))
+                            .glassEffect(.regular.tint(.blue).interactive(), in: .capsule)
                     }
                     .buttonStyle(.plain)
                     .keyboardShortcut(.cancelAction)
@@ -1319,7 +1330,7 @@ private struct LauncherView: View {
                     if session.steamUsername == nil || session.downloadError?.licenseDenied == true {
                         Button(session.steamUsername == nil ? "Sign in with Steam" : "Use another account",
                                action: session.signIn)
-                            .buttonStyle(.borderedProminent).disabled(busy)
+                            .buttonStyle(.glassProminent).disabled(busy)
                     } else {
                         Button("Install Megabonk", action: session.download).disabled(busy)
                     }
@@ -1354,7 +1365,7 @@ private struct LauncherView: View {
                         Button("Locate…", action: session.locateRuntime)
                             .help("Choose an existing MetalSharp Wine installation")
                         Button("Download", action: session.downloadRuntime)
-                            .buttonStyle(.borderedProminent)
+                            .buttonStyle(.glassProminent)
                     }
                     .disabled(busy)
                 } else {
@@ -1364,8 +1375,7 @@ private struct LauncherView: View {
             }
         }
         .padding(.horizontal, 14)
-        .background(.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 11))
-        .overlay { RoundedRectangle(cornerRadius: 11).strokeBorder(.white.opacity(0.13)).allowsHitTesting(false) }
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func uninstallButton(_ component: GameSession.Component) -> some View {
@@ -1416,7 +1426,7 @@ private struct LauncherView: View {
                 Text(title).font(.system(size: 14, weight: .semibold))
                 detail().font(.callout)
             }
-            .frame(width: 193, alignment: .leading)
+            .frame(width: installed ? 227 : 193, alignment: .leading)
             if installed {
                 Text(version.map { "v\($0)" } ?? "Unknown")
                     .monospacedDigit()
@@ -1523,6 +1533,7 @@ private struct LauncherView: View {
             .help("Settings")
         }
         .frame(height: 42)
+        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func footerButton(_ title: String, icon: String, width: CGFloat? = nil,
@@ -1577,8 +1588,7 @@ private struct LauncherPicker<Option: Identifiable & Equatable>: View {
                 .padding(.horizontal, 12)
                 .frame(height: 38)
                 .frame(maxWidth: .infinity)
-                .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.white.opacity(0.12)) }
+                .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 12))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1626,11 +1636,8 @@ private struct PlayButtonStyle: ButtonStyle {
         configuration.label
             .frame(height: 44)
             .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.55))
-            .background(
-                isEnabled ? Color.blue.opacity(configuration.isPressed ? 0.72 : 1) : .white.opacity(0.09),
-                in: RoundedRectangle(cornerRadius: 10)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 10))
+            .glassEffect(.regular.tint(.blue).interactive(), in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(RoundedRectangle(cornerRadius: 14))
     }
 }
 
@@ -1684,5 +1691,27 @@ private struct SteamQR: View {
             context.fill(modules, with: .color(.black))
         }
         .accessibilityLabel("Steam sign-in QR code")
+    }
+}
+
+private struct Backdrop: NSViewRepresentable {
+    func makeNSView(context: Context) -> TransparentBackdrop { TransparentBackdrop() }
+    func updateNSView(_ view: TransparentBackdrop, context: Context) {}
+}
+
+private final class TransparentBackdrop: NSVisualEffectView {
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        material = .hudWindow
+        blendingMode = .behindWindow
+        state = .active
+        DispatchQueue.main.async { [weak self] in
+            guard let window = self?.window else { return }
+            if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
+            window.titlebarAppearsTransparent = true
+            window.titlebarSeparatorStyle = .none
+            window.isOpaque = false
+            window.backgroundColor = .clear
+        }
     }
 }
