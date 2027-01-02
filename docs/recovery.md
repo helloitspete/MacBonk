@@ -4,7 +4,7 @@ Build the app, then run `bash tests/recovery.sh` from the repository root on App
 
 ## Release evidence for v0.3.1
 
-Tested ZIP SHA-256 `a2c603a897952f1a11bf0549cab38cc65f94682fe8a870bba2af344fabdf5815`.
+Tested ZIP SHA-256 `4bacd7bf6c2fab0a4fb0d48b93e857b381cdcff69f03c2f8c47d60791225b029`.
 
 | Check | Evidence |
 | --- | --- |

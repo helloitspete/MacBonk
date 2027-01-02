@@ -1222,13 +1222,13 @@ private struct LauncherView: View {
     private var installedBadge: some View {
         Label("Installed", systemImage: "checkmark.circle")
             .font(.body.weight(.medium)).foregroundStyle(.mint)
-            .frame(minWidth: 86, alignment: .leading)
+            .frame(minWidth: 90, alignment: .leading)
     }
 
     private var currentBadge: some View {
         Label("Up to date", systemImage: "checkmark.circle")
             .font(.body.weight(.medium)).foregroundStyle(.mint)
-            .frame(minWidth: 86, alignment: .leading)
+            .frame(minWidth: 90, alignment: .leading)
     }
 
     private func checking(_ title: String) -> some View {
@@ -1270,10 +1270,10 @@ private struct LauncherView: View {
             case .current:
                 currentBadge
             case .available, .unknownManifest:
-                Button("Update Megabonk", action: session.updateGame)
+                Button("Update", action: session.updateGame)
                     .disabled(busy || showConflict)
                     .help(session.gameUpdate == .unknownManifest
-                          ? "Update once to track the installed Steam version."
+                          ? "Update Megabonk once to track the installed Steam version."
                           : "A Megabonk update is available.")
             case .failed:
                 Button(action: session.checkForGameUpdate) {
@@ -1338,6 +1338,7 @@ private struct LauncherView: View {
                     }
                 } else {
                     gameUpdateControl
+                        .frame(minWidth: 90, alignment: .leading)
                     uninstallButton(.game)
                 }
             }
@@ -1424,22 +1425,25 @@ private struct LauncherView: View {
                 .font(.system(size: 19))
                 .frame(width: 28)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 14, weight: .semibold))
-                detail().font(.callout)
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 14, weight: .semibold))
+                    detail().font(.callout)
+                }
+                .frame(minWidth: 0, maxWidth: installed ? 227 : 193, alignment: .leading)
+                if installed {
+                    Text(version.map { "v\($0)" } ?? "Unknown")
+                        .monospacedDigit()
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+                        .help(version ?? "Installed version unavailable")
+                }
             }
-            .frame(width: installed ? 227 : 193, alignment: .leading)
-            if installed {
-                Text(version.map { "v\($0)" } ?? "Unknown")
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .help(version ?? "Installed version unavailable")
-            }
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 8) { actions() }
                 .fixedSize()
-                .frame(minWidth: 118, alignment: .leading)
+                .frame(minWidth: 122, alignment: .leading)
         }
         .frame(minHeight: 51)
     }
